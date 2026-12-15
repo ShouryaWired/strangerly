@@ -366,7 +366,7 @@ function SiteHeader() {
               <path d="M4 19.5 6.6 16H18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12.5Z" />
             </svg>
           </span>
-          <span className="font-display text-[1.3rem] leading-none tracking-tight text-ink">
+          <span className="text-[1.22rem] font-semibold leading-none tracking-normal text-ink">
             strangerly
           </span>
         </Link>
@@ -405,7 +405,7 @@ function SiteFooter() {
       <div className="mx-auto w-full max-w-6xl px-4 py-12 sm:px-6">
         <div className="flex flex-col justify-between gap-8 md:flex-row md:items-start">
           <div className="max-w-sm">
-            <p className="font-display text-2xl text-ink">strangerly</p>
+            <p className="text-[1.35rem] font-semibold leading-none tracking-normal text-ink">strangerly</p>
             <p className="mt-3 text-pretty text-[0.84rem] leading-relaxed text-ink-mute">
               Anonymous conversations with strangers, in text or video. Nothing is stored,
               nothing is tracked, nobody is named.

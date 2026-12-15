@@ -153,7 +153,7 @@ export function useChat() {
   }, [engine]);
 
   useEffect(() => {
-    return () => engine.hangUp();
+    return () => engine.dispose();
   }, [engine]);
 
   return {

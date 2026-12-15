@@ -41,10 +41,12 @@ export type EngineEvent =
 type Listener = (event: EngineEvent) => void;
 
 const WINDOW_MS = 20_000;
-const SLOTS = 6;
+const SLOTS = 8;
 const PREFIX = "strangerly-v1";
 const BLOCK_KEY = "strangerly.blocked";
-const PROBE_TIMEOUT = 1_600;
+const PROBE_TIMEOUT = 3_000;
+const PEER_OPEN_TIMEOUT = 8_000;
+const HANDSHAKE_TIMEOUT = 7_000;
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -85,9 +87,36 @@ export class ChatEngine {
   private session = 0;
   videoWanted = false;
   private roomCode = "";
+  private searchingRandom = false;
+  private disposed = false;
+  private onVisible: (() => void) | null = null;
 
   state: ChatState = "idle";
   partnerId = "";
+
+  constructor() {
+    if (typeof document !== "undefined") {
+      // Background tabs get their timers throttled, which can leave the lobby
+      // registration stuck in a stale time window. When the tab becomes
+      // visible again, rejoin the current window at once.
+      this.onVisible = () => {
+        if (this.disposed || document.visibilityState !== "visible") return;
+        if (this.state === "searching" && this.searchingRandom && !this.conn) {
+          this.beginSession();
+          this.joinRandomLobby(this.session).catch(() => {
+            /* the loop keeps retrying on its own */
+          });
+        }
+      };
+      document.addEventListener("visibilitychange", this.onVisible);
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    if (this.onVisible) document.removeEventListener("visibilitychange", this.onVisible);
+    this.hangUp();
+  }
 
   getLocalStream(): MediaStream | null {
     return this.localStream;
@@ -112,6 +141,7 @@ export class ChatEngine {
   async startRandom(video: boolean) {
     this.videoWanted = video;
     this.roomCode = "";
+    this.searchingRandom = true;
     this.beginSession();
     this.setState("searching");
 
@@ -135,6 +165,7 @@ export class ChatEngine {
   async startRoom(code: string, video: boolean) {
     this.videoWanted = video;
     this.roomCode = code.toUpperCase();
+    this.searchingRandom = false;
     this.beginSession();
     this.setState("searching");
 
@@ -151,6 +182,15 @@ export class ChatEngine {
     try {
       const peer = await this.openPeer(`${PREFIX}-room-${this.roomCode}`);
       peer.on("connection", (conn) => this.adopt(conn));
+      // The broker socket can drop while waiting for a friend to open the
+      // link. Hold on to the room id by reconnecting.
+      peer.on("disconnected", () => {
+        try {
+          peer.reconnect();
+        } catch {
+          /* ignore */
+        }
+      });
       this.emit({ type: "room", code: this.roomCode });
     } catch (err) {
       console.error("[strangerly] room failed", err);
@@ -161,6 +201,7 @@ export class ChatEngine {
   async joinRoom(code: string, video: boolean) {
     this.videoWanted = video;
     this.roomCode = code.toUpperCase();
+    this.searchingRandom = false;
     this.beginSession();
     this.setState("searching");
 
@@ -290,7 +331,7 @@ export class ChatEngine {
   private async joinRandomLobby(session: number) {
     const blocks = new Set(readBlocks());
 
-    for (let attempt = 0; attempt < 40; attempt += 1) {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
       if (session !== this.session) return;
 
       const windowId = Math.floor(Date.now() / WINDOW_MS);
@@ -307,7 +348,7 @@ export class ChatEngine {
         }
       }
       if (!peer) {
-        await this.sleep(1200);
+        await this.sleep(1500);
         continue;
       }
       if (session !== this.session) {
@@ -315,17 +356,51 @@ export class ChatEngine {
         return;
       }
       this.peer = peer;
+
+      // If the broker socket drops mid-search (flaky network, server
+      // restart), this peer can no longer accept or place connections, so
+      // abandon it and re-register with a fresh one.
+      let dead = false;
+      peer.on("error", (err: unknown) => {
+        const type = (err as { type?: string } | null)?.type;
+        // "peer-unavailable" fires for every empty slot we probe — normal.
+        if (type === "peer-unavailable") return;
+        dead = true;
+      });
+      peer.on("disconnected", () => {
+        dead = true;
+      });
+
+      // Someone reaching us becomes our partner (we hold the higher slot).
       peer.on("connection", (conn) => this.adopt(conn));
 
       const others = shuffle(
         Array.from({ length: SLOTS }, (_, i) => i).filter((i) => i > slot)
       );
 
-      // Probe the higher slots in parallel and keep cycling for the rest of the
-      // window, so two people who arrive at different moments still meet. Only
-      // the lower slot reaches out, which keeps exactly one connection per pair.
-      while (session === this.session && Math.floor(Date.now() / WINDOW_MS) === windowId) {
+      // Probe the higher slots in parallel and keep cycling for the rest of
+      // the window, so two people who arrive at different moments still meet.
+      while (
+        !dead &&
+        session === this.session &&
+        Math.floor(Date.now() / WINDOW_MS) === windowId
+      ) {
         if (this.conn?.open) return;
+
+        // A handshake is mid-negotiation (usually someone connected to us).
+        // Give it a moment to finish instead of firing off more probes.
+        if (this.conn) {
+          await this.sleep(500);
+          continue;
+        }
+
+        // Too close to the window boundary for a handshake to finish? Wait
+        // it out instead of firing probes that get cut off mid-negotiation.
+        const remaining = WINDOW_MS - (Date.now() % WINDOW_MS);
+        if (remaining < PROBE_TIMEOUT + 1_200) {
+          await this.sleep(remaining + 80);
+          continue;
+        }
 
         const conns: DataConnection[] = [];
         for (const other of others) {
@@ -340,7 +415,19 @@ export class ChatEngine {
 
         const winner = await this.firstOpen(conns, PROBE_TIMEOUT);
         if (session !== this.session) return;
-        if (this.conn?.open) return;
+
+        if (this.conn) {
+          // Someone connected to us while we were probing — drop our extra
+          // probes and wait for that handshake.
+          conns.forEach((c) => {
+            try {
+              c.close();
+            } catch {
+              /* ignore */
+            }
+          });
+          continue;
+        }
 
         if (winner) {
           conns.forEach((c) => {
@@ -366,10 +453,22 @@ export class ChatEngine {
         await this.sleep(600);
       }
 
+      // The window rolled over. If we are connected, or a handshake is
+      // still in flight, keep the peer alive — tearing it down now would
+      // kill a live conversation.
+      if (this.conn) {
+        const graceStart = Date.now();
+        while (this.conn && !this.conn.open && Date.now() - graceStart < 9_000) {
+          if (session !== this.session) return;
+          await this.sleep(400);
+        }
+        if (this.conn?.open) return;
+      }
+
       peer.destroy();
       if (session !== this.session) return;
       this.peer = null;
-      await this.sleep(250);
+      await this.sleep(dead ? 1200 : 300);
     }
 
     if (session === this.session && this.state === "searching") {
@@ -401,14 +500,14 @@ export class ChatEngine {
     });
   }
 
-  private adopt(conn: DataConnection) {
-    if (!conn || this.conn?.open) {
+  private adopt(conn: DataConnection): boolean {
+    if (!conn || this.conn) {
       try {
         conn?.close();
       } catch {
         /* ignore */
       }
-      return;
+      return false;
     }
 
     const blocks = new Set(readBlocks());
@@ -418,15 +517,35 @@ export class ChatEngine {
       } catch {
         /* ignore */
       }
-      return;
+      return false;
     }
 
     this.conn = conn;
     this.partnerId = conn.peer;
 
+    // Safety net: if the handshake never completes (the other side vanished
+    // mid-negotiation), clear it so the search can continue.
+    const handshakeTimer = window.setTimeout(() => {
+      if (this.conn === conn && !conn.open) {
+        this.conn = null;
+        this.partnerId = "";
+        try {
+          conn.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, HANDSHAKE_TIMEOUT);
+
     conn.on("data", (data) => this.onData(data));
-    conn.on("close", () => this.onPartnerGone());
-    conn.on("error", () => this.onPartnerGone());
+    conn.on("close", () => {
+      window.clearTimeout(handshakeTimer);
+      this.onPartnerGone();
+    });
+    conn.on("error", () => {
+      window.clearTimeout(handshakeTimer);
+      this.onPartnerGone();
+    });
 
     const activate = () => {
       if (this.state === "connected") return;
@@ -435,8 +554,15 @@ export class ChatEngine {
       if (this.videoWanted) void this.startVideo();
     };
 
-    conn.on("open", activate);
-    if (conn.open) activate();
+    conn.on("open", () => {
+      window.clearTimeout(handshakeTimer);
+      activate();
+    });
+    if (conn.open) {
+      window.clearTimeout(handshakeTimer);
+      activate();
+    }
+    return true;
   }
 
   private sendHello() {
@@ -488,7 +614,15 @@ export class ChatEngine {
   }
 
   private onPartnerGone() {
-    if (this.state !== "connected") return;
+    if (this.state !== "connected") {
+      // A pending handshake that never completed — clear it and keep
+      // searching instead of leaving a dead connection behind.
+      if (this.conn) {
+        this.conn = null;
+        this.partnerId = "";
+      }
+      return;
+    }
     this.conn = null;
     this.call?.close();
     this.call = null;
@@ -501,12 +635,21 @@ export class ChatEngine {
 
   // ---------------------------------------------------------------- peer setup
 
-  private openPeer(id?: string): Promise<Peer> {
+  private openPeer(id?: string, timeoutMs = PEER_OPEN_TIMEOUT): Promise<Peer> {
     return new Promise((resolve, reject) => {
       const options = { debug: 1, config: { iceServers: ICE_SERVERS } };
       const peer = id ? new Peer(id, options) : new Peer(options);
 
+      // If the broker never completes the handshake, fail instead of
+      // hanging the whole search.
+      const timer = window.setTimeout(() => {
+        cleanup();
+        peer.destroy();
+        reject(new Error("Signalling server did not respond in time."));
+      }, timeoutMs);
+
       const cleanup = () => {
+        window.clearTimeout(timer);
         peer.off("open", onOpen);
         peer.off("error", onError);
       };
@@ -583,7 +726,7 @@ export class ChatEngine {
       return "Camera or microphone was blocked. Allow access and try again.";
     }
     if (/peer-unavailable/i.test(text)) return "Nobody is in that room yet.";
-    if (/network|server|websocket/i.test(text)) {
+    if (/network|server|websocket|respond in time|timeout/i.test(text)) {
       return "We could not reach the matching service. Check your connection.";
     }
     return "Something went wrong. Please try again.";

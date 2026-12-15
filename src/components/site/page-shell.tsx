@@ -23,7 +23,7 @@ export function PageShell({
                 <path d="M4 19.5 6.6 16H18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12.5Z" />
               </svg>
             </span>
-            <span className="font-display text-[1.25rem] leading-none tracking-tight text-ink">
+            <span className="text-[1.2rem] font-semibold leading-none tracking-normal text-ink">
               strangerly
             </span>
           </Link>

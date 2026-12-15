@@ -39,7 +39,7 @@ function Logo({ compact = false }: { compact?: boolean }) {
         </svg>
       </span>
       {!compact && (
-        <span className="font-display text-[1.35rem] leading-none tracking-tight text-ink">
+        <span className="text-[1.25rem] font-semibold leading-none tracking-normal text-ink">
           strangerly
         </span>
       )}
