@@ -2,7 +2,7 @@
 
 Anonymous conversations with strangers, in text or video. No account, no names, no history.
 
-**Live:** the deployed site runs as a fully static app — it can be hosted anywhere for free (Vercel, GitHub Pages, Netlify, any static bucket).
+**Live:** https://strangerlychat.vercel.app — runs as a fully static app, hostable anywhere for free (Vercel, GitHub Pages, Netlify, any static bucket).
 
 ## Why it is different
 
