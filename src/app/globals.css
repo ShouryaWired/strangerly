@@ -1,0 +1,225 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------
+   Strangerly design tokens — light, editorial, professional.
+   Warm paper surfaces, ink typography, one confident accent.
+   --------------------------------------------------------- */
+
+@theme {
+  /* Surfaces */
+  --color-paper: #faf9f5;
+  --color-paper-2: #ffffff;
+  --color-paper-3: #f2efe8;
+
+  /* Lines */
+  --color-line: #e0dacd;
+  --color-line-soft: #eeeae1;
+
+  /* Typography */
+  --color-ink: #1c1915;
+  --color-ink-dim: #504a40;
+  --color-ink-mute: #5f584b;
+
+  /* Brand */
+  --color-ember: #c2410c;
+  --color-ember-soft: #e0510f;
+  --color-amber: #b45309;
+  --color-sage: #15803d;
+  --color-danger: #be123c;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-display), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, "SF Mono", monospace;
+
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.75rem;
+
+  /* Depth shadows — elevation, not glow (ui-skills: use contrast and spacing, not glow) */
+  --shadow-glow: 0 1px 2px rgba(28, 25, 21, 0.08), 0 10px 24px -10px rgba(194, 65, 12, 0.32);
+  --shadow-card: 0 18px 44px -28px rgba(28, 25, 21, 0.22);
+  --shadow-soft: 0 8px 30px -18px rgba(28, 25, 21, 0.25);
+
+  --animate-blink: blink 1.25s steps(2, start) infinite;
+  --animate-float: float 7s ease-in-out infinite;
+  --animate-spin-slow: spin 9s linear infinite;
+  --animate-pulse-ring: pulse-ring 2.6s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+  --animate-rise: rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-sheen: sheen 3.4s ease-in-out infinite;
+}
+
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-1deg);
+  }
+  50% {
+    transform: translateY(-14px) rotate(1.5deg);
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sheen {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+:root {
+  --background: var(--color-paper);
+  --foreground: var(--color-ink);
+  color-scheme: light;
+}
+
+* {
+  border-color: var(--color-line-soft);
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgba(194, 65, 12, 0.16);
+  color: var(--color-ink);
+}
+
+/* Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d9d3c6 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #d9d3c6;
+  border-radius: 99px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Utility helpers */
+@utility text-balance {
+  text-wrap: balance;
+}
+
+@utility text-pretty {
+  text-wrap: pretty;
+}
+
+/* Fade the edges of a scrollable thread so it reads as continuous (ui-skills) */
+@utility thread-fade {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 10px), transparent 100%);
+}
+
+@utility glass {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(230, 225, 214, 0.8);
+}
+
+@utility hairline {
+  border-color: var(--color-line);
+}
+
+@utility ember-text {
+  background: linear-gradient(100deg, #9a3412 0%, #c2410c 38%, #e0510f 68%, #9a3412 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sheen 6s ease-in-out infinite;
+}
+
+/* Grain overlay — gives the paper surface a physical, printed feel */
+.grain::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+  mix-blend-mode: multiply;
+}
+
+/* Grid backdrop used by the hero */
+.grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(28, 25, 21, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(28, 25, 21, 0.05) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(ellipse 80% 65% at 50% 20%, #000 20%, transparent 78%);
+}
+
+/* Focus ring — always visible for keyboard users (ui-skills) */
+:where(button, a, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-ember);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Press feedback — subtle scale on :active (ui-skills) */
+@utility press {
+  transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+  transition-duration: 140ms;
+  transition-timing-function: ease-out;
+
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
