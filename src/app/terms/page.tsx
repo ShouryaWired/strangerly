@@ -53,9 +53,9 @@ export default function TermsPage() {
 
       <h2>6. Blocking and moderation</h2>
       <p>
-        Because no conversation is stored, moderation happens on your device: you can block any
-        user, and you will not be matched with them again on that device. We may also restrict
-        access to the service for anyone who abuses it.
+        Blocking ends the chat and rejects the other person’s current session in this
+        browser. It does not prevent someone returning with a new session. We may also
+        restrict access to the service for anyone who abuses it.
       </p>
 
       <h2>7. Changes to these terms</h2>

@@ -32,17 +32,19 @@ export default function PrivacyPage() {
 
       <h2>What the browser stores locally</h2>
       <p>
-        To make the app work, your own browser keeps a small amount of data on your device: your
-        sound preference and the list of peer identifiers you have blocked. This data never
-        leaves your device, and clearing your browser data removes it.
+        Your browser keeps your sound preference and up to 250 blocked session identifiers
+        locally. Clearing site data removes them. Each chat partner receives a random session
+        identifier so they can block that session. Reloading the app creates a new identifier.
+        The most recent 500 messages stay in memory until you leave or start another chat.
       </p>
 
       <h2>What third parties can see</h2>
       <p>
         To establish a peer-to-peer connection, the two browsers need to exchange small
-        connection hints through a signalling service. That service sees a random identifier and
-        your IP address, in the same way any website you visit does. It does not see the content
-        of your conversation. Video and audio may also pass through standard WebRTC relay servers
+        connection details through the PeerJS signalling service. This service sees IP
+        addresses and connection identifiers, including the room code for a private room.
+        Direct connections can also reveal your IP address to your chat partner.
+        Video and audio may pass through WebRTC relay servers
         when a direct connection is not possible; those relays carry encrypted media and cannot
         read it.
       </p>

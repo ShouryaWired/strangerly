@@ -37,8 +37,8 @@ export function IconChat(p: IconProps) {
 export function IconSkip(p: IconProps) {
   return (
     <svg {...base(p)}>
-      <path d="M5 5v14" />
-      <path d="m19 5-9 7 9 7V5Z" />
+      <path d="M19 5v14" />
+      <path d="m5 5 9 7-9 7V5Z" />
     </svg>
   );
 }

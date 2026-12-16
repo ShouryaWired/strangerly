@@ -1,183 +1,111 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChatEngine, createRoomCode } from "@/lib/engine";
-import type { ChatMessage } from "@/lib/engine";
-
-export type ChatView =
-  | { kind: "start" }
-  | { kind: "searching" }
-  | { kind: "chat" }
-  | { kind: "partner-left" }
-  | { kind: "error"; detail: string };
+import { useEffect, useRef, useState } from "react";
+import { ChatEngine, createRoomCode } from "./engine";
+import type { ChatMessage, ChatState, Search } from "./engine";
+import { play } from "./sound";
 
 export function useChat() {
-  const engine = useMemo(() => new ChatEngine(), []);
-  const [view, setView] = useState<ChatView>({ kind: "start" });
+  const [engine] = useState(() => new ChatEngine());
+  const [session, setSession] = useState(0);
+  const [state, setState] = useState<ChatState>("idle");
+  const [search, setSearch] = useState<Search>({ kind: "random", video: false });
+  const [detail, setDetail] = useState("");
+  const [roomCode, setRoomCode] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typing, setTyping] = useState(false);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const [videoOn, setVideoOn] = useState(false);
-  const [roomCode, setRoomCode] = useState("");
-  const [seed, setSeed] = useState("");
-  const [elapsed, setElapsed] = useState(0);
+  const [requesting, setRequesting] = useState(false);
+  const [videoRequest, setVideoRequest] = useState(false);
   const [notice, setNotice] = useState("");
-
-  const typingTimer = useRef<number | null>(null);
-  const startedAt = useRef<number>(0);
+  const typingTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    return engine.on((event) => {
-      if (event.type === "state") {
-        if (event.state === "searching") {
-          setMessages([]);
+    let incomingTimer: number | undefined;
+    const unsubscribe = engine.on(event => {
+      switch (event.type) {
+        case "state":
+          window.clearTimeout(typingTimer.current);
+          window.clearTimeout(incomingTimer);
           setTyping(false);
-          setView({ kind: "searching" });
-          setSeed(Math.random().toString(36).slice(2, 8));
-          setVideoOn(engine.videoWanted);
-        } else if (event.state === "connected") {
-          setView({ kind: "chat" });
-          startedAt.current = Date.now();
-          setElapsed(0);
-          setVideoOn(engine.videoWanted);
-          setLocalStream(engine.getLocalStream());
-        } else if (event.state === "partner-left") {
-          setView({ kind: "partner-left" });
-        } else if (event.state === "error") {
-          setView({ kind: "error", detail: event.detail ?? "Something went wrong." });
-        } else if (event.state === "idle") {
-          setLocalStream(null);
-        }
-      } else if (event.type === "message") {
-        setMessages((prev) => [...prev, event.message]);
-      } else if (event.type === "typing") {
-        setTyping(event.typing);
-      } else if (event.type === "remote-stream") {
-        setRemoteStream(event.stream);
-      } else if (event.type === "room") {
-        setRoomCode(event.code);
-      } else if (event.type === "notice") {
-        setNotice(event.text);
-        window.setTimeout(() => setNotice(""), 5000);
+          setState(event.state);
+          setDetail(event.detail ?? "");
+          setRoomCode("");
+          setNotice("");
+          if (event.state !== "partner-left") setMessages([]);
+          if (event.state === "connected") play("connected");
+          break;
+        case "message":
+          if (event.message.from === "them") {
+            setTyping(false);
+            play("message");
+          }
+          setMessages(previous => [...previous.slice(-499), event.message]);
+          break;
+        case "typing":
+          window.clearTimeout(incomingTimer);
+          setTyping(event.typing);
+          if (event.typing) incomingTimer = window.setTimeout(() => setTyping(false), 3000);
+          break;
+        case "room": setRoomCode(event.code); break;
+        case "local-stream": setLocalStream(event.stream); break;
+        case "remote-stream": setRemoteStream(event.stream); break;
+        case "media-permission": setRequesting(event.pending); break;
+        case "video-request": setVideoRequest(event.pending); break;
+        case "notice": setNotice(event.text); break;
       }
     });
-  }, [engine]);
-
-  useEffect(() => {
-    if (view.kind !== "chat") return;
-    const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt.current) / 1000)), 1000);
-    return () => window.clearInterval(id);
-  }, [view.kind]);
-
-  useEffect(() => {
+    const leave = () => engine.hangUp();
+    window.addEventListener("pagehide", leave);
     return () => {
-      remoteStream?.getTracks().forEach((t) => t.stop());
+      window.removeEventListener("pagehide", leave);
+      unsubscribe();
+      window.clearTimeout(typingTimer.current);
+      window.clearTimeout(incomingTimer);
+      leave();
     };
-  }, [remoteStream]);
-
-  const startText = useCallback(() => {
-    void engine.startRandom(false);
-  }, [engine]);
-
-  const startVideo = useCallback(async () => {
-    try {
-      await engine.startRandom(true);
-    } catch {
-      setView({ kind: "error", detail: "Camera or microphone was blocked. Allow access and try again." });
-    }
-  }, [engine]);
-
-  const startRoom = useCallback(
-    (code?: string) => {
-      const next = (code ?? createRoomCode()).toUpperCase();
-      setRoomCode(next);
-      void engine.startRoom(next, videoOn);
-    },
-    [engine, videoOn]
-  );
-
-  const joinRoom = useCallback(
-    (code: string) => {
-      void engine.joinRoom(code, videoOn);
-    },
-    [engine, videoOn]
-  );
-
-  const next = useCallback(() => {
-    void engine.next();
-  }, [engine]);
-
-  const stop = useCallback(() => {
-    engine.hangUp();
-    setMessages([]);
-    setView({ kind: "start" });
-    setRoomCode("");
-    setLocalStream(null);
-  }, [engine]);
-
-  const send = useCallback(
-    (text: string) => {
-      if (engine.send(text)) {
-        engine.setTyping(false);
-        if (typingTimer.current) window.clearTimeout(typingTimer.current);
-      }
-    },
-    [engine]
-  );
-
-  const notifyTyping = useCallback(() => {
-    engine.setTyping(true);
-    if (typingTimer.current) window.clearTimeout(typingTimer.current);
-    typingTimer.current = window.setTimeout(() => engine.setTyping(false), 1600);
-  }, [engine]);
-
-  const toggleCamera = useCallback(async () => {
-    if (videoOn) {
-      await engine.stopVideo();
-      setVideoOn(false);
-      setLocalStream(null);
-    } else {
-      try {
-        await engine.startVideo();
-        setVideoOn(true);
-        setLocalStream(engine.getLocalStream());
-      } catch {
-        setView({ kind: "error", detail: "Camera or microphone was blocked. Allow access and try again." });
-      }
-    }
-  }, [engine, videoOn]);
-
-  const block = useCallback(() => {
-    engine.blockPartner();
   }, [engine]);
 
   useEffect(() => {
-    return () => engine.dispose();
-  }, [engine]);
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  function start(target: Search) {
+    setSession(n => n + 1);
+    setSearch(target);
+    void engine.start(target);
+  }
+
+  function notifyTyping(on: boolean) {
+    window.clearTimeout(typingTimer.current);
+    engine.setTyping(on);
+    if (on) typingTimer.current = window.setTimeout(() => engine.setTyping(false), 1500);
+  }
 
   return {
-    engine,
-    view,
-    messages,
-    typing,
-    remoteStream,
-    localStream,
-    videoOn,
-    roomCode,
-    seed,
-    elapsed,
-    notice,
-    setNotice,
-    startText,
-    startVideo,
-    startRoom,
-    joinRoom,
-    next,
-    stop,
-    send,
+    session, state, search, detail, roomCode, messages, typing, localStream, remoteStream,
+    requesting, videoRequest, notice, setNotice,
+    random: (video: boolean) => start({ kind: "random", video }),
+    host: () => start({ kind: "host", code: createRoomCode() }),
+    join: (code: string) => start({ kind: "join", code }),
+    retry: () => start(search.kind === "host" ? { kind: "host", code: createRoomCode() } : search),
+    leave: () => engine.hangUp(),
+    block: () => { engine.blockPartner(); setNotice("Blocked this session and left the chat."); },
+    startVideo: () => void engine.startVideo(),
+    stopVideo: () => engine.stopVideo(),
     notifyTyping,
-    toggleCamera,
-    block,
+    send(text: string) {
+      if (!engine.send(text)) {
+        setNotice("Message couldn’t be sent. Check your connection and try again.");
+        return false;
+      }
+      notifyTyping(false);
+      return true;
+    },
   };
 }
+
+export type Chat = ReturnType<typeof useChat>;

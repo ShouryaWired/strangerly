@@ -25,7 +25,7 @@ export default function SafetyPage() {
         school badge on a jacket — all of it can identify you.
       </p>
 
-      <h2>Nothing you send is retrievable</h2>
+      <h2>The other person can record you</h2>
       <p>
         Treat everything you type, and everything you show on camera, as something the other
         person could keep. Strangerly stores none of it, but the person on the other side can
@@ -36,16 +36,15 @@ export default function SafetyPage() {
       <h2>Block early, block often</h2>
       <p>
         If someone is aggressive, sexual, hateful or simply making you uncomfortable, press
-        Block &amp; next. The connection closes immediately and you will not be matched with that
-        person again on the same device.
+        Block to leave immediately. This browser will reject their current session. They can
+        return in a new session, so leave again if you feel uncomfortable.
       </p>
 
       <h2>If something goes wrong</h2>
       <p>
-        Stop the conversation. Take a screenshot if you need a record for yourself. If you
-        believe a crime has been committed, or someone is threatening you, contact your local
-        police. If someone has sexualised the conversation, end it and report it through the
-        platform you are using.
+        End the conversation and tell someone you trust. If someone pressures you for photos,
+        threatens you, or asks you to keep a secret, get help from a trusted adult. Do not
+        save or forward sexual images. Strangerly has no in-chat reporting service.
       </p>
 
       <h2>Looking after yourself</h2>

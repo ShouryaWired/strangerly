@@ -1,0 +1,362 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setImmediate as flush } from "node:timers/promises";
+import { ChatEngine, createRoomCode } from "../src/lib/engine.ts";
+
+const text = { kind: "random", video: false };
+const host = { kind: "host", code: "ABCD2345" };
+const join = { kind: "join", code: "abcd2345" };
+
+// Model PeerServer's exclusive ID registration, separate transport lifetime
+// and asynchronous channel delivery without contacting any real chat users.
+function network(t) {
+  const peers = new Map();
+  const engines = [];
+  const calls = [];
+  const devices = [];
+  const channel = (a, b) => {
+    const endpoints = [a, b].map(id => Object.assign(new EventEmitter(), { peer: id, open: false }));
+    for (const [index, end] of endpoints.entries()) {
+      const other = endpoints[1-index];
+      end.send = data => queueMicrotask(() => { if (other.open) other.emit("data", data); });
+      end.close = () => {
+        if (end.closed) return;
+        end.closed = other.closed = true;
+        end.open = other.open = false;
+        end.emit("close");
+        queueMicrotask(() => other.emit("close"));
+      };
+    }
+    return endpoints;
+  };
+  function create(id) {
+    const peer = Object.assign(new EventEmitter(), { id, open: false });
+    const taken = peers.has(id);
+    if (!taken) peers.set(id, peer);
+    queueMicrotask(() => {
+      if (peer.destroyed) return;
+      if (taken) peer.emit("error", { type: "unavailable-id" });
+      else {
+        peer.open = true;
+        peer.emit("open", id);
+      }
+    });
+    peer.disconnect = () => {
+      if (peers.get(id) === peer) peers.delete(id);
+      peer.open = false;
+      peer.emit("disconnected");
+    };
+    peer.destroy = () => {
+      peer.destroyed = true;
+      peer.disconnect();
+      peer.emit("close");
+    };
+    peer.connect = target => {
+      const [outgoing, incoming] = channel(target, id);
+      const destination = peers.get(target);
+      queueMicrotask(() => {
+        if (peer.destroyed) return;
+        if (!destination?.open) return peer.emit("error", { type: "peer-unavailable" });
+        destination.emit("connection", incoming);
+        if (incoming.closed) return;
+        outgoing.open = incoming.open = true;
+        outgoing.emit("open");
+        incoming.emit("open");
+      });
+      return outgoing;
+    };
+    peer.call = (target, stream) => {
+      const [outgoing, incoming] = channel(target, id);
+      calls.push(outgoing);
+      incoming.answer = answer => {
+        incoming.emit("stream", stream);
+        outgoing.emit("stream", answer);
+      };
+      queueMicrotask(() => peers.get(target)?.emit("call", incoming));
+      return outgoing;
+    };
+    return peer;
+  }
+  function make() {
+    const engine = new ChatEngine(create);
+    const events = [];
+    engine.on(event => events.push(event));
+    engines.push(engine);
+    return Object.assign(engine, { events });
+  }
+  const previous = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    async getUserMedia() {
+      const track = { stopped: false, stop() { this.stopped = true; } };
+      devices.push(track);
+      return { getTracks: () => [track] };
+    },
+  } });
+  t.after(() => {
+    engines.forEach(engine => engine.hangUp());
+    if (previous) Object.defineProperty(navigator, "mediaDevices", previous);
+    else delete navigator.mediaDevices;
+    assert.equal(peers.size, 0);
+  });
+  return { make, peers, calls, devices };
+}
+
+test("simultaneous searches confirm each other and release the seat for a second pair", async t => {
+  const { make, peers } = network(t);
+  const a = make(), b = make(), c = make(), d = make();
+  for (const pair of [[a, b], [c, d]]) {
+    await Promise.all(pair.map(p => p.start(text)));
+    await flush();
+    assert.deepEqual(pair.map(p => p.state), ["connected", "connected"]);
+    assert.equal(peers.size, 0);
+  }
+  assert.equal(a.send("  hello  "), true);
+  assert.equal(a.send(" "), false);
+  assert.equal(a.send("a".repeat(4001)), false);
+  b.setTyping(true);
+  await flush();
+  assert.equal(b.events.at(-1).message.text, "hello");
+  assert.equal(a.events.at(-1).typing, true);
+  assert.equal(c.events.some(e => e.type === "message"), false);
+  a.hangUp();
+  await flush();
+  assert.equal(b.state, "partner-left");
+  assert.equal(b.send("late"), false);
+  assert.equal(c.state, "connected");
+});
+
+test("waiting is independent of clocks and late callbacks cannot cancel a fresh search", async t => {
+  const { make, peers } = network(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const a = make(), b = make();
+  await a.start(text);
+  const stale = [...peers.values()][0];
+  a.hangUp();
+  await a.start(text);
+  stale.emit("error", { type: "network" });
+  t.mock.timers.tick(125000);
+  await b.start(text);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.equal(b.state, "connected");
+});
+
+test("missing, occupied and cancelled rooms release registrations and preserve the host", async t => {
+  const { make, peers } = network(t);
+  const a = make(), b = make(), c = make();
+  await b.start(join);
+  await flush();
+  assert.equal(b.state, "error");
+  assert.equal(peers.size, 0);
+  await a.start(host);
+  await b.start(host);
+  assert.equal(b.state, "error");
+  await b.start(join);
+  await flush();
+  assert.equal(a.state, "connected");
+  await c.start(join);
+  await flush();
+  assert.equal(c.state, "error");
+  assert.equal(a.state, "connected");
+  b.hangUp();
+  await flush();
+  assert.equal(a.state, "partner-left");
+  assert.equal(peers.size, 0);
+  await a.start(host);
+  a.hangUp();
+  assert.equal(peers.size, 0);
+  assert.match(createRoomCode(), /^[A-Z2-9]{8}$/);
+});
+
+test("the guest can request video but only mutual consent starts one media call", async t => {
+  const { make, calls, devices } = network(t);
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  await b.startVideo();
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.equal(devices.length, 1);
+  assert.equal(a.events.at(-1).pending, true);
+  await a.startVideo();
+  await flush();
+  assert.equal(calls.length, 1);
+  for (const p of [a, b]) assert.ok(p.events.some(e => e.type === "remote-stream" && e.stream));
+  b.stopVideo();
+  await flush();
+  assert.ok(devices.every(d => d.stopped));
+  assert.equal(a.send("still here"), true);
+});
+
+test("video matching only captures media once paired and stops on departure", async t => {
+  const { make, calls, devices } = network(t);
+  const a = make(), b = make();
+  const video = { kind: "random", video: true };
+  await a.start(video);
+  assert.equal(devices.length, 0);
+  await b.start(video);
+  await flush();
+  assert.equal(calls.length, 1);
+  a.hangUp();
+  await flush();
+  assert.equal(b.state, "partner-left");
+  assert.ok(devices.every(d => d.stopped));
+});
+
+test("late camera permission cannot leak a stream after leaving", async t => {
+  const { make, devices } = network(t);
+  const a = make(), b = make();
+  await a.start(text);
+  await b.start(text);
+  await flush();
+  const attempt = a.startVideo();
+  a.hangUp();
+  await attempt;
+  assert.equal(devices[0].stopped, true);
+  assert.equal(a.state, "idle");
+});
+
+test("blocking rejects the same tab on a new connection", async t => {
+  const { make } = network(t);
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  a.blockPartner();
+  await flush();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  assert.equal(a.state, "searching");
+  assert.equal(b.state, "error");
+});
+
+test("invalid room codes never reach the broker", async t => {
+  const { make, peers } = network(t);
+  const a = make();
+  for (const code of ["", "1234", "12345678", "STRANGERLY", "abc/defg"]) {
+    await a.start({ kind: "join", code });
+    assert.equal(a.state, "error");
+    assert.equal(peers.size, 0);
+  }
+});
+
+test("unanswered registration times out, and cancellation prevents another attempt", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const created = [];
+  const engine = new ChatEngine(() => {
+    const peer = new EventEmitter();
+    peer.destroy = () => { peer.dead = true; };
+    created.push(peer);
+    return peer;
+  });
+  await engine.start(text);
+  for (let i = 0; i < 3; ++i) {
+    t.mock.timers.tick(10_000);
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(engine.state, "error");
+  assert.equal(created.length, 3);
+  assert.ok(created.every(peer => peer.dead));
+  await engine.start(text);
+  t.mock.timers.tick(10_000);
+  engine.hangUp();
+  t.mock.timers.tick(60_000);
+  assert.equal(engine.state, "idle");
+  assert.equal(created.length, 4);
+});
+
+test("a guest that never completes the handshake cannot occupy a room indefinitely", async t => {
+  const { make, peers } = network(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = make(), b = make();
+  await a.start(host);
+  const dead = Object.assign(new EventEmitter(), { open: false, close() { this.closed = true; } });
+  [...peers.values()][0].emit("connection", dead);
+  t.mock.timers.tick(12_000);
+  assert.equal(dead.closed, true);
+  await b.start(join);
+  await flush();
+  assert.equal(a.state, "connected");
+  dead.emit("close");
+  assert.equal(a.state, "connected");
+});
+
+test("text and video use separate queues, and cancelling a search releases the seat", async t => {
+  const { make, peers, devices } = network(t);
+  const a = make(), b = make(), c = make();
+  await a.start(text);
+  await b.start({ kind: "random", video: true });
+  await flush();
+  assert.equal(peers.size, 2);
+  assert.equal(devices.length, 0);
+  b.hangUp();
+  await c.start(text);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.equal(c.state, "connected");
+  assert.equal(b.state, "idle");
+  assert.equal(peers.size, 0);
+});
+
+test("declining video or letting the invitation expire stops capture but keeps text", async t => {
+  const { make, devices, calls } = network(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  await a.startVideo();
+  await flush();
+  b.stopVideo();
+  await flush();
+  assert.equal(devices.length, 1);
+  assert.ok(devices[0].stopped);
+  await b.startVideo();
+  await flush();
+  t.mock.timers.tick(45_000);
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.ok(devices[1].stopped);
+  assert.equal(a.state, "connected");
+  assert.equal(b.send("still connected"), true);
+});
+
+test("an accepted video call survives the unanswered invitation timeout", async t => {
+  const { make, devices, calls } = network(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  await Promise.all([a.startVideo(), b.startVideo()]);
+  await flush();
+  t.mock.timers.tick(60_000);
+  assert.equal(calls.length, 1);
+  assert.ok(devices.every(d => !d.stopped));
+  devices[0].onended();
+  await flush();
+  assert.ok(devices.every(d => d.stopped));
+  assert.ok(a.send("switched to text"));
+});
+
+test("a denied camera request falls back to the same text channel", async t => {
+  const { make, calls, devices } = network(t);
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  await a.startVideo();
+  await flush();
+  navigator.mediaDevices.getUserMedia = async () => { throw new Error("Permission denied"); };
+  await b.startVideo();
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.ok(devices.every(track => track.stopped));
+  assert.equal(b.events.at(-1).type, "notice");
+  assert.equal(a.send("hello"), true);
+  await flush();
+  assert.equal(b.events.at(-1).message.text, "hello");
+});

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Tiny WebAudio blips — no audio files, no network. Sounds are muted by
+ * Tiny WebAudio blips — no audio files, no network. Sounds are enabled by
  * default and remembered per browser.
  */
 

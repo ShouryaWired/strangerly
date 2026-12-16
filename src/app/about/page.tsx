@@ -16,14 +16,10 @@ export default function AboutPage() {
     >
       <h2>The idea</h2>
       <p>
-        Most &ldquo;talk to strangers&rdquo; sites ask for an account, an email address or a
-        profile before you can say hello. Then they keep what you wrote. We think that is the
-        wrong trade. A conversation between two strangers should not require a registration form,
-        and it should not leave a record behind.
-      </p>
-      <p>
-        So Strangerly is built the other way around. You press start, you are matched, you talk.
-        When you leave, there is nothing left to delete, because nothing was ever saved.
+        Pick text or video and wait for someone who has chosen the same mode.
+        You can also invite one friend with a private room link. Neither of you needs
+        an account. Strangerly keeps no message history, but the other person can save
+        or record what you share.
       </p>
 
       <h2>How it works underneath</h2>

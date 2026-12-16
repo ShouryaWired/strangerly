@@ -1,27 +1,11 @@
 "use client";
 
-/**
- * Strangerly connection engine.
- *
- * There is no chat server. Two browsers find each other through PeerJS's free
- * public signalling broker and then talk directly, peer to peer. Nothing is
- * stored anywhere — when the tab closes, the conversation is gone.
- *
- * Random matching works on a "time window + slot" scheme: everyone who presses
- * "start" inside the same 20 second window lands in the same lobby and probes
- * the other slots until someone answers. Private rooms use a fixed peer id so a
- * link can be shared.
- */
+import type { Peer, DataConnection, MediaConnection } from "peerjs";
 
-import Peer from "peerjs";
-import type { DataConnection, MediaConnection } from "peerjs";
-
-export type ChatState =
-  | "idle"
-  | "searching"
-  | "connected"
-  | "partner-left"
-  | "error";
+export type ChatState = "idle" | "searching" | "connected" | "partner-left" | "error";
+export type Search =
+  | { kind: "random"; video: boolean }
+  | { kind: "host" | "join"; code: string };
 
 export type ChatMessage = {
   id: string;
@@ -34,101 +18,78 @@ export type EngineEvent =
   | { type: "state"; state: ChatState; detail?: string }
   | { type: "message"; message: ChatMessage }
   | { type: "typing"; typing: boolean }
-  | { type: "remote-stream"; stream: MediaStream | null }
+  | { type: "local-stream" | "remote-stream"; stream: MediaStream | null }
+  | { type: "video-request" | "media-permission"; pending: boolean }
   | { type: "room"; code: string }
   | { type: "notice"; text: string };
 
+type Factory = (id: string) => Peer;
 type Listener = (event: EngineEvent) => void;
+const PREFIX = "strangerly-v2";
+const REGISTER_MS = 10_000;
+const HANDSHAKE_MS = 12_000;
+const BLOCK_KEY = "strangerly.blocked.v2";
+const SERVER_ERROR = "Couldn’t reach the matching service. Check your connection and try again.";
+const ROOM_ERROR = "Couldn’t join this room. Check the code and ask the host to keep the room open.";
 
-const WINDOW_MS = 20_000;
-const SLOTS = 8;
-const PREFIX = "strangerly-v1";
-const BLOCK_KEY = "strangerly.blocked";
-const PROBE_TIMEOUT = 3_000;
-const PEER_OPEN_TIMEOUT = 8_000;
-const HANDSHAKE_TIMEOUT = 7_000;
+export const ROOM_PATTERN = /^[A-Z2-9]{8}$/i;
+export const MESSAGE_LIMIT = 4000;
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:global.stun.twilio.com:3478" },
-  { urls: "stun:stun.cloudflare.com:3478" },
-];
-
-function uid(): string {
-  return Math.random().toString(36).slice(2, 10);
+function uid() {
+  return crypto.randomUUID();
 }
 
-function shuffle<T>(input: T[]): T[] {
-  const arr = input.slice();
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+export function createRoomCode() {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), b => alphabet[b % alphabet.length]).join("");
 }
 
-function readBlocks(): string[] {
+function readBlocks(): Set<string> {
   try {
-    const raw = window.localStorage.getItem(BLOCK_KEY);
-    return raw ? (JSON.parse(raw) as string[]) : [];
+    const list: unknown = JSON.parse(localStorage.getItem(BLOCK_KEY) ?? "[]");
+    if (Array.isArray(list)) return new Set(list.filter(id => typeof id === "string"));
   } catch {
-    return [];
+    // Storage may be unavailable in private browsing.
   }
+  return new Set();
 }
 
 export class ChatEngine {
-  private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
-  private call: MediaConnection | null = null;
-  private localStream: MediaStream | null = null;
-  private remoteStream: MediaStream | null = null;
-
+  private factory?: Factory;
   private listeners = new Set<Listener>();
   private session = 0;
-  videoWanted = false;
-  private roomCode = "";
-  private searchingRandom = false;
-  private disposed = false;
-  private onVisible: (() => void) | null = null;
+  private peer: Peer | null = null;
+  private conn: DataConnection | null = null;
+  private timer?: ReturnType<typeof setTimeout>;
+  private search: Search = { kind: "random", video: false };
+  private host = false;
+  private failures = 0;
+  private seat = 0;
+  private identity = "";
+  private partner = "";
+  private blocked = new Set<string>();
 
+  private videoPeer: Peer | null = null;
+  private remoteVideoId = "";
+  private videoAccepted = false;
+  private call: MediaConnection | null = null;
+  private stream: MediaStream | null = null;
+  private mediaAttempt = 0;
+  private mediaTimer?: ReturnType<typeof setTimeout>;
+  private requesting = false;
   state: ChatState = "idle";
-  partnerId = "";
 
-  constructor() {
-    if (typeof document !== "undefined") {
-      // Background tabs get their timers throttled, which can leave the lobby
-      // registration stuck in a stale time window. When the tab becomes
-      // visible again, rejoin the current window at once.
-      this.onVisible = () => {
-        if (this.disposed || document.visibilityState !== "visible") return;
-        if (this.state === "searching" && this.searchingRandom && !this.conn) {
-          this.beginSession();
-          this.joinRandomLobby(this.session).catch(() => {
-            /* the loop keeps retrying on its own */
-          });
-        }
-      };
-      document.addEventListener("visibilitychange", this.onVisible);
-    }
+  constructor(factory?: Factory) {
+    this.factory = factory;
   }
 
-  dispose() {
-    this.disposed = true;
-    if (this.onVisible) document.removeEventListener("visibilitychange", this.onVisible);
-    this.hangUp();
-  }
-
-  getLocalStream(): MediaStream | null {
-    return this.localStream;
-  }
-
-  on(listener: Listener): () => void {
+  on(listener: Listener) {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => { this.listeners.delete(listener); };
   }
 
   private emit(event: EngineEvent) {
-    this.listeners.forEach((l) => l(event));
+    this.listeners.forEach(listener => listener(event));
   }
 
   private setState(state: ChatState, detail?: string) {
@@ -136,612 +97,371 @@ export class ChatEngine {
     this.emit({ type: "state", state, detail });
   }
 
-  // ---------------------------------------------------------------- public API
-
-  async startRandom(video: boolean) {
-    this.videoWanted = video;
-    this.roomCode = "";
-    this.searchingRandom = true;
-    this.beginSession();
-    this.setState("searching");
-
-    try {
-      if (video) await this.ensureLocalStream(true);
-    } catch {
-      // No camera or microphone? Fall back to text instead of dead-ending.
-      this.videoWanted = false;
-      this.emit({
-        type: "notice",
-        text: "Camera or microphone unavailable — continuing with text chat.",
-      });
+  async start(search: Search) {
+    this.reset();
+    const session = this.session;
+    this.search = search;
+    this.seat = this.failures = 0;
+    if (search.kind !== "random" && !ROOM_PATTERN.test(search.code)) {
+      this.fail("Enter the eight characters from your invite.");
+      return;
     }
+    this.setState("searching");
+    try {
+      if (!this.factory) {
+        // PeerJS depends on browser APIs. Never evaluate it during static export.
+        const { Peer } = await import("peerjs");
+        if (session !== this.session) return;
+        this.factory = id => new Peer(id, { secure: true, debug: 0 });
+      }
+      this.identity ||= uid();
+      this.blocked = new Set([...this.blocked, ...readBlocks()]);
+      this.register(search.kind !== "join");
+    } catch {
+      if (session === this.session) this.fail("This browser couldn’t start WebRTC. Try a recent browser over HTTPS.");
+    }
+  }
 
-    this.joinRandomLobby(this.session).catch((err) => {
-      console.error("[strangerly] random match failed", err);
-      if (this.state === "searching") this.setState("error", this.describe(err));
+  private get address() {
+    if (this.search.kind !== "random") return PREFIX + "-room-" + this.search.code.toUpperCase();
+    // Preview builds and local development must not join the public queue.
+    const scope = typeof location === "undefined" ? "test" : location.host.replace(/[^a-z0-9]/gi, "-");
+    return PREFIX + "-" + scope + (this.search.video ? "-video-" : "-text-") + this.seat;
+  }
+
+  /**
+   * PeerServer arbitrates the waiting seat. A collision means someone is
+   * already waiting, so the second browser joins with its own unique ID.
+   * Only the guest dials. No clock synchronisation or speculative fan-out.
+   */
+  private register(host: boolean) {
+    this.dropTransport();
+    this.host = host;
+    const target = this.address;
+    let peer: Peer;
+    try {
+      peer = this.factory!(host ? target : PREFIX + "-guest-" + uid());
+    } catch {
+      this.fail("WebRTC is unavailable. Try a recent browser over HTTPS.");
+      return;
+    }
+    this.peer = peer;
+    this.timer = setTimeout(() => this.unreachable(), REGISTER_MS);
+    peer.on("open", () => {
+      if (this.peer !== peer || this.state !== "searching") return;
+      clearTimeout(this.timer);
+      if (host) {
+        if (this.search.kind === "host") this.emit({ type: "room", code: this.search.code });
+        // An overflow seat should periodically return to the main queue.
+        if (this.seat) this.timer = setTimeout(() => this.retrySeat(0), 15_000);
+        return;
+      }
+      try {
+        const connection = peer.connect(target, { reliable: true, serialization: "json" });
+        if (connection) this.accept(connection);
+        else this.unreachable();
+      } catch {
+        this.unreachable();
+      }
+    });
+    peer.on("connection", conn => {
+      if (this.peer !== peer || !host || this.state !== "searching" || this.conn) {
+        conn.close();
+        return;
+      }
+      this.accept(conn);
+    });
+    peer.on("call", call => call.close());
+    peer.on("error", err => {
+      if (this.peer !== peer || this.state !== "searching") return;
+      if (host && err.type === "unavailable-id") {
+        if (this.search.kind === "random") this.register(false);
+        else this.fail("This room code is in use. Create a new room.");
+      } else if (err.type === "peer-unavailable" || err.type === "webrtc") {
+        this.missed();
+      } else if (err.type === "browser-incompatible") {
+        this.fail("This browser doesn’t support WebRTC.");
+      } else this.unreachable();
+    });
+    peer.on("disconnected", () => {
+      if (this.peer === peer && this.state === "searching") this.unreachable();
+    });
+    peer.on("close", () => {
+      if (this.peer !== peer) return;
+      if (this.state === "connected") this.finish("partner-left");
+      else if (this.state === "searching") this.unreachable();
     });
   }
 
-  async startRoom(code: string, video: boolean) {
-    this.videoWanted = video;
-    this.roomCode = code.toUpperCase();
-    this.searchingRandom = false;
-    this.beginSession();
-    this.setState("searching");
-
-    try {
-      if (video) await this.ensureLocalStream(true);
-    } catch {
-      this.videoWanted = false;
-      this.emit({
-        type: "notice",
-        text: "Camera or microphone unavailable — continuing with text chat.",
-      });
-    }
-
-    try {
-      const peer = await this.openPeer(`${PREFIX}-room-${this.roomCode}`);
-      peer.on("connection", (conn) => this.adopt(conn));
-      // The broker socket can drop while waiting for a friend to open the
-      // link. Hold on to the room id by reconnecting.
-      peer.on("disconnected", () => {
-        try {
-          peer.reconnect();
-        } catch {
-          /* ignore */
-        }
-      });
-      this.emit({ type: "room", code: this.roomCode });
-    } catch (err) {
-      console.error("[strangerly] room failed", err);
-      this.setState("error", this.describe(err));
-    }
+  private retrySeat(seat: number) {
+    this.dropTransport();
+    this.seat = seat;
+    this.timer = setTimeout(() => this.register(true), 350 + Math.random() * 450);
   }
 
-  async joinRoom(code: string, video: boolean) {
-    this.videoWanted = video;
-    this.roomCode = code.toUpperCase();
-    this.searchingRandom = false;
-    this.beginSession();
-    this.setState("searching");
+  private unreachable() {
+    if (this.search.kind === "random" && ++this.failures < 3) this.retrySeat(0);
+    else this.fail(SERVER_ERROR);
+  }
 
-    try {
-      if (video) await this.ensureLocalStream(true);
-    } catch {
-      this.videoWanted = false;
-      this.emit({
-        type: "notice",
-        text: "Camera or microphone unavailable — continuing with text chat.",
-      });
-    }
+  private missed() {
+    if (this.search.kind === "random" && !this.host) {
+      if (++this.failures >= 8) {
+        this.fail("Couldn’t establish a peer connection. Try a different network or a private room.");
+      } else this.retrySeat((this.seat + 1) % 4);
+    } else if (this.host) {
+      clearTimeout(this.timer);
+      const pending = this.conn;
+      this.conn = null;
+      pending?.close();
+      if (this.seat) this.timer = setTimeout(() => this.retrySeat(0), 15_000);
+    } else this.fail(ROOM_ERROR);
+  }
 
-    try {
-      const peer = await this.openPeer(`${PREFIX}-join-${uid()}`);
-      peer.on("connection", (conn) => this.adopt(conn));
-      const conn = peer.connect(`${PREFIX}-room-${this.roomCode}`, {
-        reliable: true,
-        serialization: "json",
-      });
-      const ok = await this.waitForOpen(conn, 6000);
-      if (!ok) {
-        this.setState("error", "Nobody is in that room yet.");
+  private accept(conn: DataConnection) {
+    this.conn = conn;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.missed(), HANDSHAKE_MS);
+    const opened = () => {
+      if (this.conn === conn && !this.write({ type: "hello", id: this.identity })) this.missed();
+    };
+    const closed = () => {
+      if (this.conn !== conn) return;
+      if (this.state === "connected") this.finish("partner-left");
+      else this.missed();
+    };
+    let candidate = "";
+    conn.on("open", opened);
+    conn.on("close", closed);
+    conn.on("error", closed);
+    conn.on("data", raw => {
+      if (this.conn !== conn || !raw || typeof raw !== "object") return;
+      const data = raw as Record<string, unknown>;
+      if (this.state === "connected") {
+        this.receive(data);
         return;
       }
-      this.adopt(conn);
-    } catch (err) {
-      console.error("[strangerly] join failed", err);
-      this.setState("error", this.describe(err));
+      if (data.type === "hello" && !candidate && typeof data.id === "string" && data.id.length === 36) {
+        if (this.blocked.has(data.id) || readBlocks().has(data.id)) {
+          this.missed();
+          return;
+        }
+        candidate = data.id;
+        if (!this.write({ type: "ready" })) this.missed();
+      } else if (data.type === "ready" && candidate) {
+        clearTimeout(this.timer);
+        this.partner = candidate;
+        this.setState("connected");
+        // The WebRTC channel survives broker disconnect. Release the seat
+        // immediately so the next pair can meet without disturbing this one.
+        if (this.search.kind === "random") {
+          this.peer?.disconnect();
+          if (this.search.video) void this.startVideo();
+        }
+      }
+    });
+    if (conn.open) opened();
+  }
+
+  private write(payload: object) {
+    if (!this.conn?.open) return false;
+    try {
+      this.conn.send(payload);
+      return true;
+    } catch {
+      return false;
     }
   }
 
   send(text: string) {
-    const trimmed = text.trim();
-    if (!trimmed || !this.conn || !this.conn.open) return false;
-    this.conn.send({ type: "msg", text: trimmed, id: uid() });
-    this.emit({
-      type: "message",
-      message: { id: uid(), text: trimmed, from: "me", at: Date.now() },
-    });
+    const body = text.trim();
+    if (this.state !== "connected" || !body || body.length > MESSAGE_LIMIT) return false;
+    if (!this.write({ type: "msg", text: body })) return false;
+    this.emit({ type: "message", message: { id: uid(), text: body, from: "me", at: Date.now() } });
     return true;
   }
 
-  setTyping(typing: boolean) {
-    if (this.conn?.open) this.conn.send({ type: "typing", on: typing });
+  setTyping(on: boolean) {
+    if (this.state === "connected") this.write({ type: "typing", on });
   }
 
+  private receive(data: Record<string, unknown>) {
+    if (data.type === "msg" && typeof data.text === "string" && data.text.trim()) {
+      this.emit({ type: "message", message: {
+        id: uid(), text: data.text.slice(0, MESSAGE_LIMIT), from: "them", at: Date.now(),
+      } });
+    } else if (data.type === "typing") {
+      this.emit({ type: "typing", typing: data.on === true });
+    } else if (data.type === "bye") {
+      this.finish("partner-left");
+    } else if (data.type === "video" && typeof data.id === "string" &&
+      /^strangerly-v2-media-[0-9a-f-]{36}$/.test(data.id) && !this.remoteVideoId) {
+      this.remoteVideoId = data.id;
+      this.emit({ type: "video-request", pending: true });
+      if (!this.host) this.write({ type: "video-ready", id: data.id });
+      this.dialVideo();
+    } else if (data.type === "video-ready" && this.videoPeer?.open && data.id === this.videoPeer.id) {
+      this.videoAccepted = true;
+      this.dialVideo();
+    } else if (data.type === "video-off") {
+      this.stopVideo(false);
+    }
+  }
+
+  // Use fresh, unguessable media endpoints exchanged over the paired
+  // channel. Receiving an invitation never requests device permission.
   async startVideo() {
-    await this.ensureLocalStream(true);
-    const stream = this.localStream;
-    if (!stream || !this.partnerId) return;
-    if (this.call) return;
-    const call = this.peer!.call(this.partnerId, stream);
-    this.bindCall(call);
+    if (this.state !== "connected" || this.stream || this.requesting) return;
+    const attempt = ++this.mediaAttempt;
+    this.requesting = true;
+    this.emit({ type: "media-permission", pending: true });
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      if (attempt !== this.mediaAttempt) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      this.stream = stream;
+      this.emit({ type: "local-stream", stream });
+      stream.getTracks().forEach(track => {
+        track.onended = () => { if (this.stream === stream) this.stopVideo(); };
+      });
+      const peer = this.factory!(PREFIX + "-media-" + uid());
+      this.videoPeer = peer;
+      const failed = () => {
+        if (peer === this.videoPeer) this.videoFailed();
+      };
+      this.mediaTimer = setTimeout(failed, REGISTER_MS);
+      peer.on("error", failed);
+      peer.on("disconnected", failed);
+      peer.on("open", id => {
+        if (peer !== this.videoPeer) return;
+        clearTimeout(this.mediaTimer);
+        if (!this.write({ type: "video", id })) {
+          this.videoFailed();
+          return;
+        }
+        // Do not leave the camera running indefinitely on an unanswered invite.
+        this.mediaTimer = setTimeout(failed, 45_000);
+        this.dialVideo();
+      });
+      peer.on("call", call => {
+        if (this.host || peer !== this.videoPeer || call.peer !== this.remoteVideoId ||
+            !this.remoteVideoId || this.call || this.stream !== stream) {
+          call.close();
+          return;
+        }
+        this.bindCall(call);
+        try {
+          call.answer(stream);
+        } catch {
+          failed();
+        }
+      });
+    } catch {
+      if (attempt === this.mediaAttempt) {
+        this.stopVideo();
+        this.emit({ type: "notice", text: "Camera or microphone unavailable. You can keep chatting by text." });
+      }
+    } finally {
+      if (attempt === this.mediaAttempt) {
+        this.requesting = false;
+        this.emit({ type: "media-permission", pending: false });
+      }
+    }
   }
 
-  async stopVideo() {
-    this.call?.close();
+  private dialVideo() {
+    if (!this.host || !this.videoAccepted || this.call || !this.videoPeer?.open || !this.stream || !this.remoteVideoId) return;
+    try {
+      const call = this.videoPeer.call(this.remoteVideoId, this.stream);
+      if (call) this.bindCall(call);
+      else this.videoFailed();
+    } catch {
+      this.videoFailed();
+    }
+  }
+
+  private bindCall(call: MediaConnection) {
+    this.call = call;
+    clearTimeout(this.mediaTimer);
+    this.mediaTimer = setTimeout(() => this.videoFailed(), HANDSHAKE_MS);
+    call.on("stream", stream => {
+      if (call !== this.call) return;
+      clearTimeout(this.mediaTimer);
+      this.emit({ type: "remote-stream", stream });
+    });
+    call.on("error", () => { if (call === this.call) this.videoFailed(); });
+    call.on("close", () => { if (call === this.call) this.stopVideo(); });
+  }
+
+  private videoFailed() {
+    this.stopVideo();
+    this.emit({ type: "notice", text: "Video couldn’t connect. Text chat is still available." });
+  }
+
+  stopVideo(notify = true) {
+    this.mediaAttempt += 1;
+    this.requesting = false;
+    this.emit({ type: "media-permission", pending: false });
+    clearTimeout(this.mediaTimer);
+    const call = this.call;
+    const peer = this.videoPeer;
+    this.videoPeer = null;
     this.call = null;
+    this.remoteVideoId = "";
+    this.videoAccepted = false;
+    this.stream?.getTracks().forEach(t => t.stop());
+    this.stream = null;
+    call?.close();
+    peer?.destroy();
+    if (notify) this.write({ type: "video-off" });
+    this.emit({ type: "local-stream", stream: null });
     this.emit({ type: "remote-stream", stream: null });
-    this.stopLocalStream();
-    if (this.conn?.open) this.conn.send({ type: "video-off" });
-  }
-
-  stopLocalStream() {
-    this.localStream?.getTracks().forEach((t) => t.stop());
-    this.localStream = null;
+    this.emit({ type: "video-request", pending: false });
   }
 
   blockPartner() {
-    if (this.partnerId) {
-      const blocks = new Set(readBlocks());
-      blocks.add(this.partnerId);
+    if (this.partner) {
+      this.blocked.add(this.partner);
       try {
-        window.localStorage.setItem(BLOCK_KEY, JSON.stringify([...blocks]));
+        localStorage.setItem(BLOCK_KEY, JSON.stringify([...new Set([...readBlocks(), ...this.blocked])].slice(-250)));
       } catch {
-        /* private mode */
+        // The in-memory block still applies.
       }
     }
-    this.next();
-  }
-
-  next() {
-    const wasVideo = this.videoWanted;
     this.hangUp();
-    void this.startRandom(wasVideo);
   }
 
   hangUp() {
-    try {
-      if (this.conn?.open) this.conn.send({ type: "bye" });
-    } catch {
-      /* ignore */
-    }
+    this.write({ type: "bye" });
+    this.finish("idle");
+  }
+
+  private dropTransport() {
+    clearTimeout(this.timer);
+    const peer = this.peer;
+    const conn = this.conn;
+    // Invalidate first. PeerJS may synchronously emit close on destroy.
+    this.peer = this.conn = null;
+    conn?.close();
+    peer?.destroy();
+  }
+
+  private reset() {
     this.session += 1;
-    this.call?.close();
-    this.call = null;
-    this.conn?.close();
-    this.conn = null;
-    this.peer?.destroy();
-    this.peer = null;
-    this.remoteStream?.getTracks().forEach((t) => t.stop());
-    this.remoteStream = null;
-    this.emit({ type: "remote-stream", stream: null });
-    this.stopLocalStream();
-    this.partnerId = "";
-    this.setState("idle");
+    this.dropTransport();
+    this.stopVideo(false);
+    this.partner = "";
   }
 
-  // ------------------------------------------------------------- lobby logic
-
-  private beginSession() {
-    this.session += 1;
-    this.call?.close();
-    this.call = null;
-    this.conn?.close();
-    this.conn = null;
-    this.peer?.destroy();
-    this.peer = null;
-    this.remoteStream?.getTracks().forEach((t) => t.stop());
-    this.remoteStream = null;
-    this.emit({ type: "remote-stream", stream: null });
-    this.stopLocalStream();
-    this.partnerId = "";
-  }
-
-  private async joinRandomLobby(session: number) {
-    const blocks = new Set(readBlocks());
-
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      if (session !== this.session) return;
-
-      const windowId = Math.floor(Date.now() / WINDOW_MS);
-
-      // Claim a slot. If it is taken, try another one straight away.
-      let peer: Peer | null = null;
-      let slot = 0;
-      for (let tries = 0; tries < SLOTS * 2 && !peer; tries += 1) {
-        slot = Math.floor(Math.random() * SLOTS);
-        try {
-          peer = await this.openPeer(`${PREFIX}-r-${windowId}-${slot}`);
-        } catch {
-          peer = null;
-        }
-      }
-      if (!peer) {
-        await this.sleep(1500);
-        continue;
-      }
-      if (session !== this.session) {
-        peer.destroy();
-        return;
-      }
-      this.peer = peer;
-
-      // If the broker socket drops mid-search (flaky network, server
-      // restart), this peer can no longer accept or place connections, so
-      // abandon it and re-register with a fresh one.
-      let dead = false;
-      peer.on("error", (err: unknown) => {
-        const type = (err as { type?: string } | null)?.type;
-        // "peer-unavailable" fires for every empty slot we probe — normal.
-        if (type === "peer-unavailable") return;
-        dead = true;
-      });
-      peer.on("disconnected", () => {
-        dead = true;
-      });
-
-      // Someone reaching us becomes our partner (we hold the higher slot).
-      peer.on("connection", (conn) => this.adopt(conn));
-
-      const others = shuffle(
-        Array.from({ length: SLOTS }, (_, i) => i).filter((i) => i > slot)
-      );
-
-      // Probe the higher slots in parallel and keep cycling for the rest of
-      // the window, so two people who arrive at different moments still meet.
-      while (
-        !dead &&
-        session === this.session &&
-        Math.floor(Date.now() / WINDOW_MS) === windowId
-      ) {
-        if (this.conn?.open) return;
-
-        // A handshake is mid-negotiation (usually someone connected to us).
-        // Give it a moment to finish instead of firing off more probes.
-        if (this.conn) {
-          await this.sleep(500);
-          continue;
-        }
-
-        // Too close to the window boundary for a handshake to finish? Wait
-        // it out instead of firing probes that get cut off mid-negotiation.
-        const remaining = WINDOW_MS - (Date.now() % WINDOW_MS);
-        if (remaining < PROBE_TIMEOUT + 1_200) {
-          await this.sleep(remaining + 80);
-          continue;
-        }
-
-        const conns: DataConnection[] = [];
-        for (const other of others) {
-          const target = `${PREFIX}-r-${windowId}-${other}`;
-          if (blocks.has(target)) continue;
-          try {
-            conns.push(peer.connect(target, { reliable: true, serialization: "json" }));
-          } catch {
-            /* ignore */
-          }
-        }
-
-        const winner = await this.firstOpen(conns, PROBE_TIMEOUT);
-        if (session !== this.session) return;
-
-        if (this.conn) {
-          // Someone connected to us while we were probing — drop our extra
-          // probes and wait for that handshake.
-          conns.forEach((c) => {
-            try {
-              c.close();
-            } catch {
-              /* ignore */
-            }
-          });
-          continue;
-        }
-
-        if (winner) {
-          conns.forEach((c) => {
-            if (c !== winner) {
-              try {
-                c.close();
-              } catch {
-                /* ignore */
-              }
-            }
-          });
-          this.adopt(winner);
-          return;
-        }
-
-        conns.forEach((c) => {
-          try {
-            c.close();
-          } catch {
-            /* ignore */
-          }
-        });
-        await this.sleep(600);
-      }
-
-      // The window rolled over. If we are connected, or a handshake is
-      // still in flight, keep the peer alive — tearing it down now would
-      // kill a live conversation.
-      if (this.conn) {
-        const graceStart = Date.now();
-        while (this.conn && !this.conn.open && Date.now() - graceStart < 9_000) {
-          if (session !== this.session) return;
-          await this.sleep(400);
-        }
-        if (this.conn?.open) return;
-      }
-
-      peer.destroy();
-      if (session !== this.session) return;
-      this.peer = null;
-      await this.sleep(dead ? 1200 : 300);
-    }
-
-    if (session === this.session && this.state === "searching") {
-      this.setState("error", "Nobody is online right now. Try again in a moment.");
-    }
-  }
-
-  /** Resolves with the first connection that opens, or null after the timeout. */
-  private firstOpen(conns: DataConnection[], timeoutMs: number): Promise<DataConnection | null> {
-    return new Promise((resolve) => {
-      if (!conns.length) {
-        window.setTimeout(() => resolve(null), timeoutMs);
-        return;
-      }
-      let done = false;
-      const finish = (winner: DataConnection | null) => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(timer);
-        resolve(winner);
-      };
-      conns.forEach((c) => {
-        c.on("open", () => finish(c));
-        c.on("error", () => {
-          /* a missing peer is normal while probing */
-        });
-      });
-      const timer = window.setTimeout(() => finish(null), timeoutMs);
-    });
-  }
-
-  private adopt(conn: DataConnection): boolean {
-    if (!conn || this.conn) {
-      try {
-        conn?.close();
-      } catch {
-        /* ignore */
-      }
-      return false;
-    }
-
-    const blocks = new Set(readBlocks());
-    if (blocks.has(conn.peer)) {
-      try {
-        conn.close();
-      } catch {
-        /* ignore */
-      }
-      return false;
-    }
-
-    this.conn = conn;
-    this.partnerId = conn.peer;
-
-    // Safety net: if the handshake never completes (the other side vanished
-    // mid-negotiation), clear it so the search can continue.
-    const handshakeTimer = window.setTimeout(() => {
-      if (this.conn === conn && !conn.open) {
-        this.conn = null;
-        this.partnerId = "";
-        try {
-          conn.close();
-        } catch {
-          /* ignore */
-        }
-      }
-    }, HANDSHAKE_TIMEOUT);
-
-    conn.on("data", (data) => this.onData(data));
-    conn.on("close", () => {
-      window.clearTimeout(handshakeTimer);
-      this.onPartnerGone();
-    });
-    conn.on("error", () => {
-      window.clearTimeout(handshakeTimer);
-      this.onPartnerGone();
-    });
-
-    const activate = () => {
-      if (this.state === "connected") return;
-      this.sendHello();
-      this.setState("connected");
-      if (this.videoWanted) void this.startVideo();
-    };
-
-    conn.on("open", () => {
-      window.clearTimeout(handshakeTimer);
-      activate();
-    });
-    if (conn.open) {
-      window.clearTimeout(handshakeTimer);
-      activate();
-    }
-    return true;
-  }
-
-  private sendHello() {
-    try {
-      this.conn?.send({ type: "hello", video: this.videoWanted });
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private onData(raw: unknown) {
-    let data: Record<string, unknown> | null = null;
-    if (typeof raw === "string") {
-      try {
-        data = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        data = null;
-      }
-    } else if (raw && typeof raw === "object") {
-      data = raw as Record<string, unknown>;
-    }
-    if (!data) return;
-
-    const type = data.type;
-
-    if (type === "msg" && typeof data.text === "string") {
-      this.emit({
-        type: "message",
-        message: {
-          id: String(data.id ?? uid()),
-          text: data.text.slice(0, 4000),
-          from: "them",
-          at: Date.now(),
-        },
-      });
-    } else if (type === "typing") {
-      this.emit({ type: "typing", typing: Boolean(data.on) });
-    } else if (type === "bye") {
-      this.onPartnerGone();
-    } else if (type === "video-off") {
-      this.emit({ type: "remote-stream", stream: null });
-    } else if (type === "hello") {
-      const wantsVideo = Boolean(data.video);
-      if (wantsVideo && this.videoWanted && !this.call && this.localStream && this.partnerId) {
-        const call = this.peer!.call(this.partnerId, this.localStream);
-        this.bindCall(call);
-      }
-    }
-  }
-
-  private onPartnerGone() {
-    if (this.state !== "connected") {
-      // A pending handshake that never completed — clear it and keep
-      // searching instead of leaving a dead connection behind.
-      if (this.conn) {
-        this.conn = null;
-        this.partnerId = "";
-      }
-      return;
-    }
-    this.conn = null;
-    this.call?.close();
-    this.call = null;
-    this.remoteStream?.getTracks().forEach((t) => t.stop());
-    this.remoteStream = null;
-    this.emit({ type: "remote-stream", stream: null });
+  private finish(state: ChatState, detail?: string) {
+    this.reset();
     this.emit({ type: "typing", typing: false });
-    this.setState("partner-left");
+    this.setState(state, detail);
   }
 
-  // ---------------------------------------------------------------- peer setup
-
-  private openPeer(id?: string, timeoutMs = PEER_OPEN_TIMEOUT): Promise<Peer> {
-    return new Promise((resolve, reject) => {
-      const options = { debug: 1, config: { iceServers: ICE_SERVERS } };
-      const peer = id ? new Peer(id, options) : new Peer(options);
-
-      // If the broker never completes the handshake, fail instead of
-      // hanging the whole search.
-      const timer = window.setTimeout(() => {
-        cleanup();
-        peer.destroy();
-        reject(new Error("Signalling server did not respond in time."));
-      }, timeoutMs);
-
-      const cleanup = () => {
-        window.clearTimeout(timer);
-        peer.off("open", onOpen);
-        peer.off("error", onError);
-      };
-
-      const onOpen = () => {
-        cleanup();
-        resolve(peer);
-      };
-
-      const onError = (err: unknown) => {
-        cleanup();
-        peer.destroy();
-        reject(err);
-      };
-
-      peer.on("open", onOpen);
-      peer.on("error", onError);
-    });
+  private fail(detail: string) {
+    this.finish("error", detail);
   }
-
-  private waitForOpen(conn: DataConnection, timeoutMs: number): Promise<boolean> {
-    return new Promise((resolve) => {
-      if (conn.open) return resolve(true);
-      let done = false;
-      const finish = (value: boolean) => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(timer);
-        conn.off("open", onOpen);
-        conn.off("error", onError);
-        resolve(value);
-      };
-      const onOpen = () => finish(true);
-      const onError = () => finish(false);
-      conn.on("open", onOpen);
-      conn.on("error", onError);
-      const timer = window.setTimeout(() => finish(false), timeoutMs);
-    });
-  }
-
-  private bindCall(call: MediaConnection | null) {
-    if (!call) return;
-    this.call = call;
-    call.on("stream", (stream) => {
-      this.remoteStream = stream;
-      this.emit({ type: "remote-stream", stream });
-    });
-    call.on("close", () => {
-      this.call = null;
-      this.remoteStream = null;
-      this.emit({ type: "remote-stream", stream: null });
-    });
-    call.on("error", () => {
-      this.call = null;
-    });
-  }
-
-  private async ensureLocalStream(video: boolean) {
-    if (this.localStream) return this.localStream;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Your browser does not support camera or microphone access.");
-    }
-    this.localStream = await navigator.mediaDevices.getUserMedia({
-      video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
-      audio: true,
-    });
-    return this.localStream;
-  }
-
-  private describe(err: unknown): string {
-    const text = err instanceof Error ? err.message : String(err);
-    if (/unavailable-id/i.test(text)) return "That room name is taken. Try another one.";
-    if (/permission|not allowed|denied|not found|requested device/i.test(text)) {
-      return "Camera or microphone was blocked. Allow access and try again.";
-    }
-    if (/peer-unavailable/i.test(text)) return "Nobody is in that room yet.";
-    if (/network|server|websocket|respond in time|timeout/i.test(text)) {
-      return "We could not reach the matching service. Check your connection.";
-    }
-    return "Something went wrong. Please try again.";
-  }
-
-  private sleep(ms: number) {
-    return new Promise((r) => window.setTimeout(r, ms));
-  }
-}
-
-export function createRoomCode(): string {
-  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
-  let out = "";
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  for (const b of bytes) out += alphabet[b % alphabet.length];
-  return out;
 }

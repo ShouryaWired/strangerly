@@ -1,22 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Instrument_Serif } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  display: "swap",
-});
-
-const display = Instrument_Serif({
-  variable: "--font-display",
-  weight: "400",
-  style: ["normal", "italic"],
-  subsets: ["latin"],
-  display: "swap",
-});
-
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://strangerlychat.vercel.app";
+const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ||
+  (productionHost ? `https://${productionHost}` : "https://strangerlychat.vercel.app");
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -60,20 +47,12 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#faf9f5",
+  themeColor: "#fffaf0",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  interactiveWidget: "resizes-content",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
-  return (
-    <html
-      lang="en"
-      className={`${inter.variable} ${display.variable} h-full antialiased`}
-      suppressHydrationWarning
-    >
-      <body className="grain min-h-full flex flex-col bg-paper text-ink">{children}</body>
-    </html>
-  );
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return <html lang="en"><body>{children}</body></html>;
 }

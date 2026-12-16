@@ -1,73 +1,67 @@
-# Strangerly — Talk to someone new
+# Strangerly
 
-Anonymous conversations with strangers, in text or video. No account, no names, no history.
+One-to-one text and video chat without a user account. The Next.js App Router
+exports a static site. PeerJS handles signalling and the browsers exchange
+messages and media over WebRTC.
 
-**Live:** https://strangerlychat.vercel.app — runs as a fully static app, hostable anywhere for free (Vercel, GitHub Pages, Netlify, any static bucket).
+## Run locally
 
-## Why it is different
+Use Node.js 24 and npm.
 
-Most "talk to strangers" sites copy every message to a database. Strangerly cannot, because it does not have one. Conversations are carried directly between the two browsers taking part, using WebRTC. When the tab closes, the conversation stops existing.
-
-- **Anonymous by default** — no email, no phone number, no profile.
-- **Text or video** — start with words, turn the camera on when it feels right.
-- **Nothing stored** — messages travel peer to peer; there is no server-side log.
-- **Skip in one tap** — press `Esc` at any time to meet someone new.
-- **Private rooms** — create a room and share the link to chat with someone you know.
-- **Block & next** — block anyone instantly; you will not be matched with them again on that device.
-
-## How matching works (no backend)
-
-There is no chat server and no database. Two browsers find each other through a free public WebRTC signalling broker (PeerJS), then talk directly.
-
-- **Random match** — everyone who presses start in the same time window lands in the same lobby, structured into numbered slots. Each browser claims a random slot and probes the other slots in parallel; the first peer to answer becomes your stranger. Only lower slots reach out to higher slots, which guarantees exactly one connection per pair.
-- **Private rooms** — the creator holds a fixed peer ID derived from a short room code. Anyone with the link (`/chat?room=CODE`) connects to it directly.
-
-## Tech stack
-
-- [Next.js 16](https://nextjs.org) (App Router, static export) + TypeScript
-- [Tailwind CSS v4](https://tailwindcss.com) with a custom warm-paper design system
-- [PeerJS](https://peerjs.com) for WebRTC signalling, data channels and media calls
-- No backend, no database, no analytics inside the chat
-
-## Design
-
-Light, editorial, professional: warm paper surfaces, ink typography and a single terracotta accent. The UI follows the [ui-skills.com](https://www.ui-skills.com/) playbook:
-
-- balanced headings (`text-balance`) and readable body copy (`text-pretty`)
-- tabular numerals for timers and codes so digits never jitter
-- 44px+ touch targets on every control, visible keyboard focus rings
-- subtle press feedback (`:active` scale), ease-out entrances, staggered first-load hero animation
-- one accent colour per view, depth via shadows (not glow), solid modal backdrops
-- visible labels on form fields, status never conveyed by colour alone
-
-## Getting started
-
-```bash
-npm install
-npm run dev        # http://localhost:3000
+```sh
+npm ci
+npm test
+npm run lint
+npm run dev
 ```
 
-```bash
-npm run build      # static export to ./out
-```
+Visit [localhost:3000](http://localhost:3000). For a production preview,
+run `npm run build` and then `npm start`. The preview uses Python 3 to
+serve the exported `out/` directory on localhost. Use HTTPS on other devices.
 
-## Project structure
+## Deploy to Vercel
 
-```
-src/
-  app/                 # routes: landing, /chat, /about, /safety, /privacy, /terms
-  components/
-    chat/chat-client   # the full chat experience (start, searching, conversation)
-    site/              # landing page pieces and shared page shell
-  lib/
-    engine.ts          # peer-to-peer matching + messaging engine
-    use-chat.ts        # React hook wrapper around the engine
-    sound.ts           # tiny WebAudio blips (no audio files)
-```
+Import the repository root as a Next.js project with Node.js 24.
+The checked-in Vercel configuration installs from the lockfile, runs the
+connection tests, and builds the static export. Leave the output directory
+on automatic. The app needs no GitHub or Vercel access tokens at runtime.
 
-## Safety
+Set `NEXT_PUBLIC_SITE_URL` to an absolute HTTPS URL to override the production
+domain used for link previews. Invite links always use the current origin.
 
-Users are asked not to share personal information, and blocking is immediate and local to the device — because nothing is stored, there is nothing to moderate after the fact. See `/safety` on the site.
+## How matching works
+
+- Text and video searches have separate queues for each site host. One browser holds a waiting
+  ID on the PeerJS server. If another browser finds it occupied, it connects
+  as a guest with a unique ID. The pair exchange session identifiers and
+  acknowledge each other before showing the conversation. After pairing, both
+  release their broker IDs so another pair can match.
+- A room host gets a code after registration succeeds. An invite such as
+  `/chat/#room=ABCD2345` fills the join form. The guest confirms before
+  connecting. Only one guest is accepted. Treat the link as confidential.
+- Video uses separate temporary PeerJS endpoints. A text chat can become a
+  video call only if each person opts in. Declining, leaving, or timing out
+  releases camera and microphone tracks.
+- The browser retains up to 500 messages in memory, plus sound preferences
+  and a limited session block list in local storage. A block cannot identify a
+  person after they reload. The other participant can record a conversation
+  and direct connections may expose IP addresses.
+
+## Verify a deployment
+
+1. Open two independent browser sessions. Create a private room in one,
+   open the invite in the other, and confirm it. Send messages both ways.
+2. Decline a video invite and verify text still works. Accept a new invitation
+   using test devices and make sure Stop video ends both streams.
+3. Leave and check that the other session shows a closed chat. Try the
+   expired invite and verify it stays in the room flow.
+4. Test random matching with two sessions on an isolated preview. Use the
+   same mode in both. No simulated partners are shown when the queue is empty.
+
+The test suite uses an in-memory broker and fake media tracks. Live matches
+also depend on access to the public PeerJS broker and WebRTC connectivity
+between the two networks. There is no private signalling or TURN service
+provided by this repository.
 
 ## License
 
