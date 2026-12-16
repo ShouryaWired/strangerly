@@ -29,6 +29,22 @@ on automatic. The app needs no GitHub or Vercel access tokens at runtime.
 Set `NEXT_PUBLIC_SITE_URL` to an absolute HTTPS URL to override the production
 domain used for link previews. Invite links always use the current origin.
 
+### Publish from Terminal
+
+Run `python3 scripts/publish.py --check` to inspect the local release without
+network access. Run `python3 scripts/publish.py` to push the local main branch
+to ShouryaWired/strangerly and publish production. Enter a GitHub token at
+the Git password prompt and a Vercel token at the second prompt. Avoid putting
+credentials in commands or source files. Use `--team SLUG` to select a different
+Vercel team.
+
+The helper checks for a linked project named `strangerlychat` or `strangerly`.
+It watches an existing production build of the pushed commit when available.
+Otherwise it uploads the committed app files to Vercel, reusing or creating
+`strangerlychat` if there is no matching Git integration. It checks the home
+and chat routes once the build is ready. Creating a project this way does
+not install a GitHub integration.
+
 ## How matching works
 
 - Text and video searches have separate queues for each site host. One browser holds a waiting
