@@ -40,7 +40,7 @@ export default function AboutPage() {
 
       <h2>What we ask of you</h2>
       <p>
-        Be an adult, be kind, and keep yourself safe. Do not share personal information with a
+        Be kind, and keep yourself safe. Do not share personal information with a
         stranger, and do not send anything you would not want forwarded. Block anyone who makes
         you uncomfortable, and leave whenever you want to.
       </p>

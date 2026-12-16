@@ -44,8 +44,8 @@ export default function SafetyPage() {
       <p>
         Stop the conversation. Take a screenshot if you need a record for yourself. If you
         believe a crime has been committed, or someone is threatening you, contact your local
-        police. If you are under 18 and someone has sexualised the conversation, report it to the
-        platform you are using and to a trusted adult.
+        police. If someone has sexualised the conversation, end it and report it through the
+        platform you are using.
       </p>
 
       <h2>Looking after yourself</h2>

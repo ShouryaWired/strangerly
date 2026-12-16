@@ -342,7 +342,7 @@ export default function Home() {
                 Start a conversation
               </Link>
               <p className="mt-5 text-[0.7rem] text-ink-mute/85">
-                18+ only. By starting a chat you confirm you are an adult.
+                Please be kind, and keep yourself safe.
               </p>
             </div>
           </div>
@@ -410,7 +410,7 @@ function SiteFooter() {
               Anonymous conversations with strangers, in text or video. Nothing is stored,
               nothing is tracked, nobody is named.
             </p>
-            <p className="mt-4 text-[0.7rem] text-ink-mute/80">18+ only. Please be kind.</p>
+            <p className="mt-4 text-[0.7rem] text-ink-mute/80">Please be kind.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-10 sm:grid-cols-3">

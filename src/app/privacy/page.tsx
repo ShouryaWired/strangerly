@@ -33,9 +33,8 @@ export default function PrivacyPage() {
       <h2>What the browser stores locally</h2>
       <p>
         To make the app work, your own browser keeps a small amount of data on your device: your
-        sound preference, your confirmation that you are 13 or older, and the list of peer
-        identifiers you have blocked. This data never leaves your device, and clearing your
-        browser data removes it.
+        sound preference and the list of peer identifiers you have blocked. This data never
+        leaves your device, and clearing your browser data removes it.
       </p>
 
       <h2>What third parties can see</h2>
@@ -53,12 +52,6 @@ export default function PrivacyPage() {
         Strangerly does not set advertising cookies and does not run third-party analytics inside
         the chat. Your hosting provider may keep standard, aggregate technical logs such as
         requests for pages, as almost every website does.
-      </p>
-
-      <h2>Children</h2>
-      <p>
-        Strangerly is for adults only. If you are under 13, please do not use this site. If you
-        believe a minor has used the service, contact us and we will look into it.
       </p>
 
       <h2>Changes</h2>

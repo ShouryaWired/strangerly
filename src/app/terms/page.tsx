@@ -16,8 +16,8 @@ export default function TermsPage() {
     >
       <h2>1. Who may use Strangerly</h2>
       <p>
-        Strangerly is for people aged 18 and over. By pressing start, you confirm that you are an
-        adult in your jurisdiction and that you are legally allowed to use this service.
+        Strangerly is open to everyone. By pressing start, you confirm that you are legally
+        allowed to use this service in your jurisdiction.
       </p>
 
       <h2>2. What you may not do</h2>

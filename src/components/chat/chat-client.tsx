@@ -25,7 +25,6 @@ import {
   IconVideoOff,
 } from "@/components/icons";
 
-const CONSENT_KEY = "strangerly.consent";
 const EMOJIS = ["👋", "😊", "😂", "🤔", "🔥", "💯", "🙌", "❤️", "😮", "🎉", "👀", "🫶"];
 
 function Logo({ compact = false }: { compact?: boolean }) {
@@ -84,7 +83,6 @@ function Radar() {
 export default function ChatClient() {
   const chat = useChat();
   const setChatNotice = chat.setNotice;
-  const [consent, setConsent] = useState<boolean | null>(null);
   const [muted, setMuted] = useState(false);
   const [draft, setDraft] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
@@ -95,16 +93,14 @@ export default function ChatClient() {
 
   useEffect(() => {
     try {
-      setConsent(window.localStorage.getItem(CONSENT_KEY) === "yes");
       setMuted(!soundEnabled());
     } catch {
-      setConsent(false);
+      /* ignore */
     }
   }, []);
 
   // Auto-join a private room when the URL carries ?room=CODE
   useEffect(() => {
-    if (consent !== true) return;
     const params = new URLSearchParams(window.location.search);
     const code = params.get("room");
     if (code && /^[a-z0-9]{4,12}$/i.test(code)) {
@@ -113,7 +109,7 @@ export default function ChatClient() {
       window.history.replaceState({}, "", window.location.pathname);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [consent]);
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -158,14 +154,6 @@ export default function ChatClient() {
     setShowEmoji(false);
     inputRef.current?.focus();
   };
-
-  if (consent === null) {
-    return <div className="flex min-h-dvh items-center justify-center" />;
-  }
-
-  if (consent === false) {
-    return <AgeGate onAccept={() => setConsent(true)} />;
-  }
 
   const { view } = chat;
   const elapsedLabel =
@@ -795,7 +783,7 @@ function StartScreen({
       </div>
 
       <p className="mt-5 text-pretty text-[0.72rem] leading-relaxed text-ink-mute">
-        18+ only. By starting a chat you confirm you are an adult and you agree to our{" "}
+        By starting a chat you agree to our{" "}
         <a href="/terms" className="underline decoration-ink-mute/50 underline-offset-2 hover:text-ink">
           Terms
         </a>{" "}
@@ -809,49 +797,3 @@ function StartScreen({
   );
 }
 
-function AgeGate({ onAccept }: { onAccept: () => void }) {
-  return (
-    <div className="grid min-h-dvh place-items-center px-4 py-10">
-      <div className="w-full max-w-md rounded-3xl border border-line bg-paper-2 p-7 text-center shadow-card sm:p-9">
-        <div className="mx-auto grid size-14 place-items-center rounded-2xl bg-gradient-to-br from-[#ffb07a] via-ember to-[#d93a17] shadow-glow">
-          <IconGhost size={26} className="text-white" />
-        </div>
-        <h1 className="mt-5 font-display text-3xl text-ink">Before you start</h1>
-        <p className="mt-3 text-[0.9rem] leading-relaxed text-ink-mute">
-          Strangerly connects you with real people, anonymously. There is no sign-up and
-          nothing is stored. Please be kind, and keep yourself safe.
-        </p>
-        <ul className="mt-5 space-y-2 text-left text-[0.82rem] text-ink-dim">
-          <li className="flex gap-2">
-            <IconCheck size={15} className="mt-0.5 shrink-0 text-sage" />
-            You are 18 or older.
-          </li>
-          <li className="flex gap-2">
-            <IconCheck size={15} className="mt-0.5 shrink-0 text-sage" />
-            You will not share personal information.
-          </li>
-          <li className="flex gap-2">
-            <IconCheck size={15} className="mt-0.5 shrink-0 text-sage" />
-            No nudity, harassment or illegal content.
-          </li>
-        </ul>
-        <button
-          onClick={() => {
-            try {
-              window.localStorage.setItem(CONSENT_KEY, "yes");
-            } catch {
-              /* ignore */
-            }
-            onAccept();
-          }}
-          className="press mt-7 w-full rounded-2xl bg-ember px-5 py-3.5 text-[0.95rem] font-semibold text-white shadow-glow transition hover:bg-ember-soft"
-        >
-          I am 18 or older — continue
-        </button>
-        <p className="mt-4 text-[0.7rem] text-ink-mute/85">
-          By continuing you agree to our Terms and Privacy Policy.
-        </p>
-      </div>
-    </div>
-  );
-}
