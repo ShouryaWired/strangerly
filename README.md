@@ -67,7 +67,7 @@ src/
 
 ## Safety
 
-The service is 18+. Users are asked not to share personal information, and blocking is immediate and local to the device — because nothing is stored, there is nothing to moderate after the fact. See `/safety` on the site.
+The service is 13+. Users are asked not to share personal information, and blocking is immediate and local to the device — because nothing is stored, there is nothing to moderate after the fact. See `/safety` on the site.
 
 ## License
 
