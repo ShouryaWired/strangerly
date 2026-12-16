@@ -33,7 +33,7 @@ export default function PrivacyPage() {
       <h2>What the browser stores locally</h2>
       <p>
         To make the app work, your own browser keeps a small amount of data on your device: your
-        sound preference, your confirmation that you are 18 or older, and the list of peer
+        sound preference, your confirmation that you are 13 or older, and the list of peer
         identifiers you have blocked. This data never leaves your device, and clearing your
         browser data removes it.
       </p>
@@ -57,7 +57,7 @@ export default function PrivacyPage() {
 
       <h2>Children</h2>
       <p>
-        Strangerly is for adults only. If you are under 18, please do not use this site. If you
+        Strangerly is for adults only. If you are under 13, please do not use this site. If you
         believe a minor has used the service, contact us and we will look into it.
       </p>
 
