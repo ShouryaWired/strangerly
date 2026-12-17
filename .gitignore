@@ -9,3 +9,5 @@ out
 
 .wrangler/
 Strangerly-Deploy/
+
+.dev.vars*

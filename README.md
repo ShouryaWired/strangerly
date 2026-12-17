@@ -63,7 +63,7 @@ For manual releases, run these commands from the repository root.
    sign in with `npx wrangler@4 login`. Check that `git status --short`
    is empty so the deployment label matches the source.
 
-3. Build and deploy to the existing `strangerly-chat` Worker:
+3. Build and deploy to the existing `strangerly` Worker:
 
    ```sh
    NEXT_PUBLIC_MATCH_URL=/match npm run build && npx wrangler@4 deploy --message "Git $(git rev-parse --short HEAD)"
@@ -91,6 +91,33 @@ build command `npm test && npm run lint && npm run build`, build variable
 `NEXT_PUBLIC_MATCH_URL=/match`, and deploy command `npx wrangler@4 deploy`.
 Once automatic deployment is enabled, check the build after pushing and
 avoid deploying the same change manually.
+
+## Activity dashboard
+
+Build with `NEXT_PUBLIC_MATCH_URL=/match`. The Worker serves `/admin/` and
+`/admin/data` behind HTTP Basic authentication. Set **ADMIN_PASSWORD** as
+a **runtime secret** on the strangerly Worker. Use 24–128 printable ASCII
+characters without spaces, ideally 32 random bytes encoded in hex. Never
+use a NEXT_PUBLIC variable or commit credentials. For local Wrangler only,
+put `ADMIN_PASSWORD=<local password>` in the ignored `.dev.vars` file.
+
+Open `/admin/` over HTTPS and sign in as `admin`. Without a valid secret,
+the dashboard returns 503. Use a private window and close it to clear
+cached credentials. The public counter works independently. The v2 migration
+adds the Activity Durable Object with its own SQLite storage. No D1 setup
+is required. The Next.js dev server alone does not serve these routes.
+
+- The dashboard refreshes every five seconds. Home and chat tabs send
+  activity changes and a heartbeat every 15 seconds. Inactive connections
+  expire after roughly a minute. Multiple tabs count separately.
+- The public counter receives only tab and random search totals.
+  The admin view adds temporary labels, state and elapsed time.
+- Only hourly totals persist for about 31 days. Times use IST.
+  Browser estimates rely on local storage. Reloads, reconnects, blocked
+  storage, bots and tab suspension can affect estimates. Treat these
+  client-reported counts as approximate, never as billing or audit data.
+- Blocks count local block actions. There is no report inbox. Check
+  Worker errors, infrastructure usage and charges separately in Cloudflare.
 
 ## Configuration
 

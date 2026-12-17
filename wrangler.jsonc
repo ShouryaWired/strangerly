@@ -2,7 +2,7 @@
   "name": "strangerly",
   "main": "relay/worker.mjs",
   "compatibility_date": "2026-06-01",
-  "assets": { "directory": "./out", "binding": "ASSETS", "run_worker_first": ["/match"] },
-  "durable_objects": { "bindings": [{ "name": "MATCHES", "class_name": "Matches" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Matches"] }]
+  "assets": { "directory": "./out", "binding": "ASSETS", "run_worker_first": ["/match", "/presence", "/admin", "/admin/*"] },
+  "durable_objects": { "bindings": [{ "name": "MATCHES", "class_name": "Matches" }, { "name": "ACTIVITY", "class_name": "Activity" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Matches"] }, { "tag": "v2", "new_sqlite_classes": ["Activity"] }]
 }

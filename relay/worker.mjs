@@ -1,10 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
+import { admin } from "./admin.mjs";
+export { Activity } from "./activity.mjs";
 import { Queue } from "./queue.mjs";
 
 const worker = {
   fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname !== "/match") return env.ASSETS.fetch(request);
+    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return admin(request, env);
+    if (url.pathname !== "/match" && url.pathname !== "/presence") return env.ASSETS.fetch(request);
     const origin = request.headers.get("Origin");
     if (origin !== url.origin && (!env.CHAT_ORIGIN || origin !== env.CHAT_ORIGIN)) {
       return new Response("Forbidden", { status: 403 });
@@ -12,6 +15,7 @@ const worker = {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("WebSocket required", { status: 426 });
     }
+    if (url.pathname === "/presence") return env.ACTIVITY.getByName("live").fetch(request);
     return env.MATCHES.getByName("text-v1").fetch(request);
   },
 };

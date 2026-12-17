@@ -59,6 +59,9 @@ export default function ChatClient() {
           {chat.notice && <p className="toast" role="status">{chat.notice}</p>}
           <section className="wrap hero">
             <div className="intro">
+              {chat.counts && <div className="presence">
+                {chat.counts.online} {chat.counts.online === 1 ? "tab" : "tabs"} online · {chat.counts.searching} searching
+              </div>}
               <h1>Talk to<br/>someone <em>new.<svg viewBox="0 0 160 16" aria-hidden="true">
                 <path d="M3 13Q61 -2 157 6Q86 6 43 14L72 7Z" fill="currentColor" />
               </svg></em></h1>

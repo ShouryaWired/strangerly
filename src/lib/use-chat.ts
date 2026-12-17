@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChatEngine, createRoomCode } from "./engine";
 import type { ChatMessage, ChatState, Search } from "./engine";
+import { usePresence } from "./use-presence";
 import { play } from "./sound";
 
 export function useChat() {
@@ -108,9 +109,15 @@ export function useChat() {
     void engine.start(target);
   }
 
+  const mode = remoteStream ? "video" : search.kind === "random" ? "text" : "private";
+  const activity = state === "connected" ? mode + (engine.isHost ? "-host" : "")
+    : state === "searching" && search.kind !== "random" ? "room" : state;
+  const { counts, recordBlock } = usePresence(activity);
+
   function exit(block = false) {
     if (block) {
       engine.blockPartner();
+      recordBlock();
       setNotice("Blocked this session and left the chat.");
     } else engine.hangUp();
     if (window.history.state?.strangerlyChat) window.history.back();
@@ -128,7 +135,7 @@ export function useChat() {
   }
 
   return {
-    session, state, search, detail, offline, connecting, localChat, roomCode, messages, typing, localStream, remoteStream,
+    counts, session, state, search, detail, offline, connecting, localChat, roomCode, messages, typing, localStream, remoteStream,
     requesting, videoRequest, notice, setNotice,
     random: (video: boolean) => start({ kind: "random", video }),
     host: () => start({ kind: "host", code: createRoomCode() }),

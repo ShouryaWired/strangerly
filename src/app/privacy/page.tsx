@@ -57,6 +57,16 @@ export default function PrivacyPage() {
         video and audio without reading their contents.
       </p>
 
+      <h2>Activity counts</h2>
+      <p>
+        On the home and chat screens, a separate connection counts open tabs and
+        reports activity such as searching, chatting, video, errors and blocking.
+        Everyone sees online and searching totals. The administrator can see temporary
+        session labels, current activity and elapsed time. We keep hourly totals for up to
+        31 days, including coarse referral source, device type and country. A last-visit
+        date stored in your browser helps estimate daily and returning browsers.
+        Activity counts do not include chat content, room codes or partner identifiers.
+      </p>
       <h2>Cookies and analytics</h2>
       <p>
         Strangerly does not set advertising cookies and does not run third-party analytics inside

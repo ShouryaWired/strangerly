@@ -127,6 +127,7 @@ export class ChatEngine {
   private usingTab = false;
   private search: Search = { kind: "random", video: false };
   private host = false;
+  get isHost() { return this.host; }
   private failures = 0;
   private paused = false;
   private seat = 0;

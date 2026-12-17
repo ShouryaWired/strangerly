@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Activity · Strangerly</title>
+<style>
+*{box-sizing:border-box}body{background:#fffaf0;color:#221e1b;font:15px/1.5 system-ui;margin:0 auto;width:min(1150px,92%);padding:28px 0 60px;font-variant-numeric:tabular-nums}
+header,.line,li{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding-bottom:20px;border-bottom:1px solid #d9d1c3}strong{font-size:24px;letter-spacing:-1px}em{color:#c74211;font-family:Georgia}
+h1{font-size:clamp(36px,6vw,64px);letter-spacing:-.06em;margin:28px 0 16px}h2{font-size:21px;letter-spacing:-.04em;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:10px;margin-bottom:14px}
+article,section{background:#fffefb;border:1px solid #ddd4c5;border-radius:18px;padding:18px;min-width:0}
+#live article:first-child{background:#ff692e;border-color:#ff692e}
+b{display:block;font-size:30px;letter-spacing:-1px}p,small,#signal{color:#645d55;font-size:13px}
+#signal.ok{color:#176541}#signal.bad{color:#ad2510}
+select{border:1px solid #d9d1c3;background:white;padding:9px;border-radius:10px;font:inherit}
+#plot{display:flex;align-items:end;height:150px;gap:1%;border-bottom:1px solid #ddd4c5;margin-top:24px}
+.bar{background:#ff895a;flex:1;position:relative;border-radius:5px 5px 0 0}
+.bar:hover,.bar:focus{background:#ce400b}.bar:last-child{background:#26211d}
+#period{margin:32px 0 12px}.split{display:grid;grid-template-columns:1.3fr 1fr;gap:14px;margin:14px 0}
+ul{list-style:none;padding:0;margin:0}li,td,th{padding:9px 0;border-bottom:1px solid #eee6dc;text-align:left}
+table{width:100%;border-collapse:collapse;font-size:14px}th{font-weight:500;color:#645d55}td:last-child,th:last-child{text-align:right}
+.scroll{overflow:auto;max-height:390px}#detail{font-weight:600}#groups{display:grid;gap:14px}
+@media(max-width:680px){.split{grid-template-columns:1fr}.grid{grid-template-columns:1fr 1fr}article{padding:12px}b{font-size:24px}}
+</style>
+<header><strong>Strangerly<em>.</em></strong><span id="signal" role="status">Connecting…</span></header>
+<main>
+<h1>Live <em>activity</em></h1>
+<div class="grid" id="live"></div>
+<small>Connected tabs on the home and chat screens. One person may have multiple tabs. Room waits are separate from random searches.</small>
+<div id="period" class="line"><h2>Traffic &amp; conversations</h2><select id="range" aria-label="Time range"><option value="1">Today · IST</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
+<div id="stats" class="grid"></div>
+<section><div class="line"><h2>Visits</h2><span id="detail"></span></div>
+<div id="plot"></div><div class="line"><small id="first"></small><small id="end"></small></div></section>
+<div class="split">
+<section><h2>Open sessions</h2><div class="scroll"><table><thead><tr><th>Tab</th><th>Activity</th><th>Time in state</th></tr></thead><tbody id="tabs"></tbody></table></div><p id="empty"></p></section>
+<div id="groups"></div>
+</div>
+<p>Activity is browser-reported. Visits count page opens. Daily browsers use a local date marker and may include repeat devices. Returning means seen on a previous day. Conversations count host starts. Wait averages include successful random searches only. Chat length averages completed host sessions.</p>
+<p>Times use India Standard Time. Empty buckets also include periods before tracking started. No messages, audio or video are collected.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const make = (tag,text) => {const e=document.createElement(tag);e.textContent=text;return e};
+const duration = ms => Math.floor(ms/60000)+'m '+Math.floor(ms/1000%60)+'s';
+function cards(id,values){
+  $(id).replaceChildren(...Object.entries(values).map(([label,n])=>{
+    const card=make('article',label);card.append(make('b',n));return card;
+  }));
+}
+let snapshot;
+function render(){
+  if(!snapshot)return;
+  const {now,tabs,history}=snapshot;
+  const count = status => tabs.filter(t=>t.status===status).length;
+  cards('live',{'Online':tabs.length,Searching:count('searching'),'Text chat':count('text'),'Private chat':count('private'),Video:count('video'),'Room wait':count('room')});
+  $('tabs').replaceChildren(...tabs.sort((a,b)=>b.since-a.since).map(t=>{
+    const row=document.createElement('tr');
+    for(const field of ['#'+t.id,t.status,duration(now-t.since)])row.append(make('td',field));
+    return row;
+  }));
+  $('empty').textContent=tabs.length?'':'No tabs connected right now.';
+  const days=Number($('range').value);
+  const hour=Math.floor((now+19800000)/3600000);
+  const start=hour-hour%24-(days-1)*24;
+  const rows=history.filter(r=>r.h>=start);
+  const totals={};
+  for(const r of rows)for(const [k,v] of Object.entries(r))totals[k]=(totals[k]||0)+v;
+  const t=k=>totals[k]||0;
+  cards('stats',{Visits:t('visits'),...(days===1?{'Est. browsers':t('browsers'),'Returning':t('returning')}:{}),
+    'Peak tabs':Math.max(0,...rows.map(r=>r.peak)),Conversations:t('chats'),
+    'Avg. wait':t('matches')?(t('wait')/t('matches')/1000).toFixed(1)+'s':'—',
+    'Avg. chat':t('finished')?duration(t('duration')/t('finished')):'—',
+    'Chat errors':t('errors'),Blocks:t('blocks')});
+  const bars=Array(days===1?hour-start+1:days).fill(0);
+  rows.forEach(r=>bars[Math.floor((r.h-start)/(days===1?1:24))]+=r.visits||0);
+  const label=i=>days===1?String(i).padStart(2,'0')+':00':new Date((start+i*24)*3600000).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});
+  const last=bars.length-1;
+  $('first').textContent=label(0);$('end').textContent=label(last)+' IST';
+  $('plot').replaceChildren(...bars.map((n,i)=>{
+    const bar=make('div',''); bar.className='bar';bar.tabIndex=0;
+    bar.style.height=Math.max(1,n/Math.max(1,...bars)*100)+'%';
+    bar.title=label(i)+' · '+n+' visits';bar.setAttribute('aria-label',bar.title);
+    bar.onfocus=bar.onmouseenter=bar.onclick=()=>{$('detail').textContent=bar.title};
+    if(i===last)bar.onclick();return bar;
+  }));
+  $('groups').replaceChildren();
+  for(const [name,prefix] of [['Sources','ref_'],['Countries','geo_'],['Devices','']]){
+    const section=document.createElement('section'),list=document.createElement('ul');
+    section.append(make('h2',name),list);
+    const keys=Object.keys(totals).filter(k=>prefix?k.startsWith(prefix):['mobile','desktop'].includes(k)).sort((a,b)=>t(b)-t(a));
+    for(const key of keys.slice(0,6)){
+      const item=make('li',key.slice(prefix.length));item.append(make('span',t(key)));list.append(item);
+    }
+    if(!keys.length)section.append(make('small','No visits in this period.'));
+    $('groups').append(section);
+  }
+}
+$('range').onchange=render;
+async function refresh(){
+  try{
+    const res=await fetch('/admin/data',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if(!res.ok)throw Error();
+    snapshot=await res.json();render();
+    $('signal').className='ok';$('signal').textContent='● Live · '+new Date(snapshot.now).toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata'})+' IST';
+  }catch{
+    $('signal').className='bad';$('signal').textContent='Offline · data may be stale';
+  }finally{setTimeout(refresh,5000)}
+}
+refresh();
+</script>
+</html>
