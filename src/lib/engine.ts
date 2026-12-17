@@ -28,9 +28,13 @@ type Listener = (event: EngineEvent) => void;
 const PREFIX = "strangerly-v2";
 const REGISTER_MS = 10_000;
 const HANDSHAKE_MS = 12_000;
+const CONFIRM_MS = 5_000;
+const TAB_PROBE_MS = 3_500;
 const BLOCK_KEY = "strangerly.blocked.v2";
 const SERVER_ERROR = "Couldn’t reach the matching service. Check your connection and try again.";
 const ROOM_ERROR = "Couldn’t join this room. Check the code and ask the host to keep the room open.";
+const NETWORK_ERROR = "The other browser answered, but WebRTC couldn’t connect. Try another network or browser.";
+const CONFIRM_ERROR = "The chat opened but the other browser didn’t confirm. Refresh both tabs and try again.";
 
 export const ROOM_PATTERN = /^[A-Z2-9]{8}$/i;
 export const MESSAGE_LIMIT = 4000;
@@ -61,6 +65,10 @@ export class ChatEngine {
   private peer: Peer | null = null;
   private conn: DataConnection | null = null;
   private timer?: ReturnType<typeof setTimeout>;
+  private helloTimer?: ReturnType<typeof setTimeout>;
+  private tabChannel: BroadcastChannel | null = null;
+  private tabTimer?: ReturnType<typeof setTimeout>;
+  private usingTab = false;
   private search: Search = { kind: "random", video: false };
   private host = false;
   private failures = 0;
@@ -157,7 +165,8 @@ export class ChatEngine {
         return;
       }
       try {
-        const connection = peer.connect(target, { reliable: true, serialization: "json" });
+        // Keep PeerJS's default binary framing, including its chunking for large messages.
+        const connection = peer.connect(target, { reliable: true });
         if (connection) this.accept(connection);
         else this.unreachable();
       } catch {
@@ -177,8 +186,11 @@ export class ChatEngine {
       if (host && err.type === "unavailable-id") {
         if (this.search.kind === "random") this.register(false);
         else this.fail("This room code is in use. Create a new room.");
-      } else if (err.type === "peer-unavailable" || err.type === "webrtc") {
+      } else if (err.type === "peer-unavailable") {
         this.missed();
+      } else if (err.type === "webrtc") {
+        // One failed ICE candidate need not invalidate the entire negotiation.
+        if (!this.conn) this.missed();
       } else if (err.type === "browser-incompatible") {
         this.fail("This browser doesn’t support WebRTC.");
       } else this.unreachable();
@@ -204,7 +216,9 @@ export class ChatEngine {
     else this.fail(SERVER_ERROR);
   }
 
-  private missed() {
+  private missed(detail = ROOM_ERROR) {
+    clearTimeout(this.helloTimer);
+    this.closeTabChannel();
     if (this.search.kind === "random" && !this.host) {
       if (++this.failures >= 8) {
         this.fail("Couldn’t establish a peer connection. Try a different network or a private room.");
@@ -215,43 +229,134 @@ export class ChatEngine {
       this.conn = null;
       pending?.close();
       if (this.seat) this.timer = setTimeout(() => this.retrySeat(0), 15_000);
-    } else this.fail(ROOM_ERROR);
+      if (detail !== ROOM_ERROR) this.emit({ type: "notice", text: detail });
+    } else this.fail(detail);
+  }
+
+  // A same-device private invite can still work when the browser blocks WebRTC
+  // loopback. Scope the channel to a specific PeerServer offer, including
+  // the random guest and connection IDs. Never broadcast to the whole room.
+  private watchLocalPeer(conn: DataConnection, activate: () => void, receive: (data: unknown) => void) {
+    if (this.search.kind === "random" || !conn.connectionId || typeof BroadcastChannel === "undefined") return;
+    const guest = this.host ? conn.peer : this.peer?.id;
+    if (!guest || !/^strangerly-v2-guest-[a-f0-9-]{36}$/.test(guest)) return;
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel([this.address, guest, conn.connectionId].join("/"));
+    } catch {
+      return; // Some browser storage policies disable BroadcastChannel.
+    }
+    this.tabChannel = channel;
+    channel.onmessage = ({ data }) => {
+      if (this.tabChannel !== channel || this.conn !== conn) return;
+      if (this.usingTab) {
+        receive(data);
+        return;
+      }
+      if (this.state !== "searching") return;
+      if (this.host) {
+        if (data !== "probe" || conn.open) return;
+        channel.postMessage("accept");
+      } else if (data !== "accept") return;
+      clearTimeout(this.tabTimer);
+      this.usingTab = true;
+      activate();
+    };
+    if (!this.host) {
+      const probe = () => {
+        if (this.tabChannel !== channel || this.usingTab || conn.open || this.state !== "searching") return;
+        channel.postMessage("probe");
+        this.tabTimer = setTimeout(probe, TAB_PROBE_MS);
+      };
+      this.tabTimer = setTimeout(probe, TAB_PROBE_MS);
+    }
+  }
+
+  private closeTabChannel() {
+    clearTimeout(this.tabTimer);
+    if (this.usingTab) this.tabChannel?.postMessage({ type: "bye" });
+    this.tabChannel?.close();
+    this.tabChannel = null;
+    this.usingTab = false;
   }
 
   private accept(conn: DataConnection) {
     this.conn = conn;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.missed(), HANDSHAKE_MS);
+    const pc = conn.peerConnection;
+    const routes = new Set<string>();
+    pc?.addEventListener("icecandidate", event => {
+      if (event.candidate?.type) routes.add(event.candidate.type);
+    });
+    let candidate = "";
+    let started = false;
+    const timeout = () => {
+      if (this.conn !== conn || this.state !== "searching") return;
+      // Only connection stages, never SDP, addresses, room codes or message contents.
+      if (pc) console.warn("Chat timeout", this.host ? "host" : "guest",
+        pc.signalingState, pc.iceConnectionState, pc.connectionState,
+        [...routes].join("/") || "no candidates", started ? "open" : "pending",
+        candidate ? "hello received" : "no hello");
+      this.missed(started ? CONFIRM_ERROR : pc?.remoteDescription ? NETWORK_ERROR : ROOM_ERROR);
+    };
+    this.timer = setTimeout(() => {
+      // Some networks need longer to check candidates. Grant one additional
+      // window only when an answer is present and ICE is making checks.
+      if (this.conn !== conn || this.state !== "searching") return;
+      if (pc?.remoteDescription && pc.iceConnectionState === "checking") {
+        this.timer = setTimeout(timeout, HANDSHAKE_MS);
+      } else timeout();
+    }, HANDSHAKE_MS);
+    const greet = () => {
+      if (this.conn !== conn || this.state !== "searching") return;
+      if (!this.write({ type: "hello", id: this.identity })) return this.missed(CONFIRM_ERROR);
+      this.helloTimer = setTimeout(greet, 900);
+    };
     const opened = () => {
-      if (this.conn === conn && !this.write({ type: "hello", id: this.identity })) this.missed();
+      if (this.conn !== conn || started || this.state !== "searching") return;
+      started = true;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(timeout, CONFIRM_MS);
+      greet();
+      if (candidate && !this.write({ type: "ready" })) this.missed(CONFIRM_ERROR);
     };
     const closed = () => {
-      if (this.conn !== conn) return;
+      if (this.conn !== conn || this.usingTab) return;
       if (this.state === "connected") this.finish("partner-left");
       else this.missed();
     };
-    let candidate = "";
     conn.on("open", opened);
     conn.on("close", closed);
     conn.on("error", closed);
-    conn.on("data", raw => {
+    const receive = (raw: unknown) => {
       if (this.conn !== conn || !raw || typeof raw !== "object") return;
       const data = raw as Record<string, unknown>;
       if (this.state === "connected") {
-        this.receive(data);
+        if (data.type === "hello" && data.id === this.partner) this.write({ type: "ready" });
+        else this.receive(data);
         return;
       }
-      if (data.type === "hello" && !candidate && typeof data.id === "string" && data.id.length === 36) {
+      if (data.type === "hello" && typeof data.id === "string" && data.id.length === 36) {
+        if (candidate && candidate !== data.id) return;
         if (this.blocked.has(data.id) || readBlocks().has(data.id)) {
           this.missed();
           return;
         }
+        if (!candidate && !started) {
+          // A first incoming packet is progress even if the browser has queued its open event.
+          clearTimeout(this.timer);
+          this.timer = setTimeout(timeout, CONFIRM_MS);
+        }
         candidate = data.id;
-        if (!this.write({ type: "ready" })) this.missed();
-      } else if (data.type === "ready" && candidate) {
+        if (started && !this.write({ type: "ready" })) this.missed(CONFIRM_ERROR);
+      } else if (data.type === "ready" && started && candidate) {
         clearTimeout(this.timer);
+        clearTimeout(this.helloTimer);
+        if (this.usingTab) conn.close();
+        else this.closeTabChannel();
         this.partner = candidate;
         this.setState("connected");
+        if (this.usingTab) this.emit({ type: "notice", text: "Text connected between tabs on this device." });
         // The WebRTC channel survives broker disconnect. Release the seat
         // immediately so the next pair can meet without disturbing this one.
         if (this.search.kind === "random") {
@@ -259,13 +364,26 @@ export class ChatEngine {
           if (this.search.video) void this.startVideo();
         }
       }
-    });
+    };
+    conn.on("data", raw => { if (!this.usingTab) receive(raw); });
+    this.watchLocalPeer(conn, () => {
+      // Ignore subsequent events from the stalled transport. Keep the same
+      // identity check, block list and acknowledgement protocol for both paths.
+      clearTimeout(this.helloTimer);
+      started = false;
+      candidate = "";
+      opened();
+    }, receive);
     if (conn.open) opened();
   }
 
   private write(payload: object) {
-    if (!this.conn?.open) return false;
     try {
+      if (this.usingTab && this.tabChannel) {
+        this.tabChannel.postMessage(payload);
+        return true;
+      }
+      if (!this.conn?.open) return false;
       this.conn.send(payload);
       return true;
     } catch {
@@ -434,12 +552,14 @@ export class ChatEngine {
   }
 
   hangUp() {
-    this.write({ type: "bye" });
+    if (!this.usingTab) this.write({ type: "bye" });
     this.finish("idle");
   }
 
   private dropTransport() {
     clearTimeout(this.timer);
+    clearTimeout(this.helloTimer);
+    this.closeTabChannel();
     const peer = this.peer;
     const conn = this.conn;
     // Invalidate first. PeerJS may synchronously emit close on destroy.

@@ -10,16 +10,24 @@ const join = { kind: "join", code: "abcd2345" };
 
 // Model PeerServer's exclusive ID registration, separate transport lifetime
 // and asynchronous channel delivery without contacting any real chat users.
-function network(t) {
+function network(t, { drop = () => false, onChannel, local = false, negotiating = false } = {}) {
   const peers = new Map();
   const engines = [];
   const calls = [];
   const devices = [];
   const channel = (a, b) => {
-    const endpoints = [a, b].map(id => Object.assign(new EventEmitter(), { peer: id, open: false }));
+    const connectionId = local ? crypto.randomUUID() : undefined;
+    const endpoints = [a, b].map(id => Object.assign(new EventEmitter(), { peer: id, open: false, connectionId }));
+    if (negotiating) for (const end of endpoints) {
+      end.peerConnection = Object.assign(new EventTarget(), {
+        remoteDescription: {type: "answer"}, iceConnectionState: "checking",
+      });
+    }
     for (const [index, end] of endpoints.entries()) {
       const other = endpoints[1-index];
-      end.send = data => queueMicrotask(() => { if (other.open) other.emit("data", data); });
+      end.send = data => {
+        if (!drop(data, index)) queueMicrotask(() => { if (other.open) other.emit("data", data); });
+      };
       end.close = () => {
         if (end.closed) return;
         end.closed = other.closed = true;
@@ -60,6 +68,7 @@ function network(t) {
         if (!destination?.open) return peer.emit("error", { type: "peer-unavailable" });
         destination.emit("connection", incoming);
         if (incoming.closed) return;
+        if (onChannel) return onChannel(outgoing, incoming);
         outgoing.open = incoming.open = true;
         outgoing.emit("open");
         incoming.emit("open");
@@ -101,6 +110,183 @@ function network(t) {
   });
   return { make, peers, calls, devices };
 }
+
+test("a WebRTC answer still checking candidates gets a second, bounded window", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make } = network(t, { negotiating: true, onChannel(guest, owner) {
+    setTimeout(() => {
+      guest.open = owner.open = true;
+      guest.emit("open");
+      owner.emit("open");
+    }, 16000);
+  } });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(16000);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.ok(b.send("arrived"));
+  await flush();
+  assert.equal(a.events.at(-1).message.text, "arrived");
+});
+
+test("a stalled WebRTC answer reports a network failure instead of an invalid invite", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warnings = t.mock.method(console, "warn", () => {});
+  const { make } = network(t, { negotiating: true, onChannel() {} });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(12000);
+  assert.equal(b.state, "searching");
+  t.mock.timers.tick(12000);
+  await flush();
+  assert.equal(a.state, "searching");
+  assert.equal(b.state, "error");
+  assert.match(b.events.at(-1).detail, /WebRTC/);
+  assert.ok(warnings.mock.callCount());
+  for (const entry of warnings.mock.calls) assert.doesNotMatch(entry.arguments.join(" "), /ABCD2345/i);
+});
+
+test("two real BroadcastChannel endpoints can rescue a stalled private data channel", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make } = network(t, { local: true, onChannel() {} });
+  const a = make(), b = make(), third = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(3500);
+  for (let i = 0; i < 12; i++) await flush();
+  for (const p of [a, b]) {
+    assert.equal(p.state, "connected");
+    assert.match(p.events.at(-1).text, /between tabs/);
+  }
+  await third.start(join);
+  await flush();
+  assert.equal(third.state, "error");
+  assert.ok(a.send("local host"));
+  assert.ok(b.send("local guest"));
+  await flush();
+  await flush();
+  assert.equal(a.events.at(-1).message.text, "local guest");
+  assert.equal(b.events.at(-1).message.text, "local host");
+  assert.equal(third.events.some(e => e.type === "message"), false);
+  b.hangUp();
+  await flush();
+  await flush();
+  assert.equal(a.state, "partner-left");
+  assert.equal(a.send("gone"), false);
+});
+
+test("local fallback never pairs a missing peer, an unrelated room, or a public search", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make } = network(t, { local: true, onChannel() {} });
+  const a = make(), b = make(), c = make(), d = make();
+  await a.start(host);
+  await b.start({kind: "join", code: "ZZZZ2222"});
+  await c.start(text);
+  await d.start(text);
+  await flush();
+  t.mock.timers.tick(8000);
+  for (let i = 0; i < 10; i++) await flush();
+  assert.equal(b.state, "error");
+  for (const p of [a, c, d]) assert.equal(p.state, "searching");
+});
+
+test("a working WebRTC connection stays preferred even when tabs can communicate locally", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const packets = [];
+  const { make } = network(t, { local: true, drop: data => { packets.push(data); return false; } });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(20000);
+  assert.ok(b.send("direct"));
+  assert.equal(packets.at(-1).text, "direct");
+  await flush();
+  assert.equal(a.events.at(-1).message.text, "direct");
+});
+
+test("recovers from a lost first hello or acknowledgement without duplicating the chat", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let lost;
+  const { make } = network(t, { drop(data, index) {
+    if (index !== 0 || data.type !== lost) return false;
+    lost = undefined;
+    return true;
+  } });
+  for (const packet of ["hello", "ready"]) {
+    lost = packet;
+    const a = make(), b = make();
+    await a.start(host);
+    await b.start(join);
+    await flush();
+    assert.equal(lost, undefined);
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(1000);
+      await flush();
+    }
+    t.mock.timers.tick(20000);
+    for (const end of [a, b]) {
+      assert.equal(end.state, "connected");
+      assert.equal(end.events.filter(e => e.state === "connected").length, 1);
+    }
+    assert.ok(b.send("after recovery"));
+    await flush();
+    assert.equal(a.events.at(-1).message.text, "after recovery");
+    b.hangUp();
+    await flush();
+  }
+});
+
+test("remote greeting can precede the local open event near the end of ICE negotiation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make } = network(t, { onChannel(guest, owner) {
+    setTimeout(() => {
+      guest.open = owner.open = true;
+      guest.emit("open");
+      setTimeout(() => owner.emit("open"), 300);
+    }, 11800);
+  } });
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(11800);
+  await flush();
+  t.mock.timers.tick(100);
+  await flush();
+  // The first greeting extends the deadline even though the host's open event is still queued.
+  assert.equal(a.state, "searching");
+  t.mock.timers.tick(300);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.equal(b.state, "connected");
+});
+
+test("an open channel that never confirms is released and the host remains available", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let silent = true;
+  const { make } = network(t, {drop: () => silent});
+  const a = make(), b = make();
+  await a.start(host);
+  await b.start(join);
+  await flush();
+  t.mock.timers.tick(5100);
+  await flush();
+  assert.equal(a.state, "searching");
+  assert.equal(b.state, "error");
+  assert.match(b.events.at(-1).detail, /confirm/);
+  silent = false;
+  await b.start(join);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.equal(b.state, "connected");
+});
 
 test("simultaneous searches confirm each other and release the seat for a second pair", async t => {
   const { make, peers } = network(t);

@@ -17,8 +17,9 @@ export default function PrivacyPage() {
       <h2>The short version</h2>
       <p>
         Strangerly has no user accounts and no message database. Conversations are carried
-        directly between the two browsers taking part, using WebRTC. We do not receive, store or
-        read your messages or your video.
+        directly over WebRTC. If a private room is open in two tabs of the same browser,
+        the tabs can exchange text locally when WebRTC stalls. We do not receive, store
+        or read your messages or your video.
       </p>
 
       <h2>What we do not collect</h2>

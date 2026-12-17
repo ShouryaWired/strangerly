@@ -55,6 +55,10 @@ not install a GitHub integration.
 - A room host gets a code after registration succeeds. An invite such as
   `/chat/#room=ABCD2345` fills the join form. The guest confirms before
   connecting. Only one guest is accepted. Treat the link as confidential.
+- If a private room stalls between tabs in the same browser, the two tabs
+  can exchange text using a BroadcastChannel scoped to their PeerJS offer.
+  The room code alone cannot select this channel. Both tabs still have to
+  confirm the session. Video and connections between devices require WebRTC.
 - Video uses separate temporary PeerJS endpoints. A text chat can become a
   video call only if each person opts in. Declining, leaving, or timing out
   releases camera and microphone tracks.
@@ -73,6 +77,10 @@ not install a GitHub integration.
    expired invite and verify it stays in the room flow.
 4. Test random matching with two sessions on an isolated preview. Use the
    same mode in both. No simulated partners are shown when the queue is empty.
+5. Repeat the private-room check on separate devices to verify WebRTC.
+   A notice about text connecting between tabs identifies a local fallback.
+   A timeout warning in the browser console shows the connection phase and
+   ICE candidate types without printing IP addresses, room codes or messages.
 
 The test suite uses an in-memory broker and fake media tracks. Live matches
 also depend on access to the public PeerJS broker and WebRTC connectivity
