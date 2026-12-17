@@ -357,3 +357,17 @@ textarea {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.queue-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--muted); }
+kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; font: 500 .75rem system-ui; color: var(--muted); }
+.online::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #258459; }
+.latest { align-self: center; background: var(--ink); color: white; padding: 7px 14px; border-radius: 20px; margin: 4px; font-size: .85rem; }
+@media (max-width: 480px) {
+  .composer .skip { padding-inline: 9px; }
+  .composer .skip svg { display: none; }
+  .composer textarea { padding-inline: 10px; }
+  .composer .smile { width: 34px; }
+}
+@media (max-height: 400px) {
+  .conversation { min-height: 0; }
+}

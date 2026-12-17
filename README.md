@@ -1,8 +1,40 @@
 # Strangerly
 
-One-to-one text and video chat without a user account. The Next.js App Router
-exports a static site. PeerJS handles signalling and the browsers exchange
-messages and media over WebRTC.
+Strangerly exports a static Next.js frontend. The optional WebSocket service
+matches random text chats without PeerJS or WebRTC. Video and private rooms use
+PeerJS and WebRTC. No accounts or server-side transcripts.
+
+## Deploy the text queue
+
+For one deployment containing both frontend and service, use Node 24 with
+a Cloudflare account and run from the repository root:
+
+```sh
+npm ci
+npm test
+NEXT_PUBLIC_MATCH_URL=/match npm run build
+npx wrangler@4 deploy
+```
+
+For a local check, replace the deploy command with `npx wrangler@4 dev` and
+open the printed localhost URL in two browser profiles. Use localhost rather
+than a LAN IP for browser crypto. A plain static file server cannot run /match.
+
+To keep the existing Vercel frontend, deploy the Worker first. Set Vercel’s
+`NEXT_PUBLIC_MATCH_URL` to the exact Worker URL with the wss scheme and
+`/match` path, then rebuild. The Worker accepts its own origin and the
+exact production origin in `wrangler.jsonc`. Use separate Workers for staging.
+A Vercel Drop of static files alone cannot host this queue. With the variable
+unset the original PeerJS mode is retained. Do not mix clients using different
+queues when testing.
+
+One Durable Object coordinates the text queue. It pairs waiting sockets in
+arrival order, forwards encrypted frames only within each pair and closes both
+sockets on departure. Open sockets carry temporary routing state through
+hibernation. The browser uses fresh P-256 ECDH keys and AES-GCM per pairing.
+There is no authentication of the peer or protection against an actively
+malicious key exchange service. Monitor Worker usage and apply deployment-level
+connection limits before a public launch. Origin checks do not authenticate clients.
 
 ## Run locally
 
@@ -78,7 +110,11 @@ not install a GitHub integration.
 
 ## How matching works
 
-- Text and video searches have separate queues for each site host. One browser holds a waiting
+- In PeerJS mode, text and video searches have separate queues for each site host.
+  The production domain, team alias and shared Vercel deployment in
+  `queueScope` use one queue. Share the stable production URL for new releases.
+  Unlisted previews remain isolated. An offline random search resumes when the
+  browser comes back online unless the user has cancelled it. One browser holds a waiting
   ID on the PeerJS server. If another browser finds it occupied, it connects
   as a guest with a unique ID. The pair exchange session identifiers and
   acknowledge each other before showing the conversation. After pairing, both
@@ -114,7 +150,7 @@ not install a GitHub integration.
    A timeout warning in the browser console shows the connection phase and
    ICE candidate types without printing IP addresses, room codes or messages.
 
-The test suite uses an in-memory broker and fake media tracks. Live matches
+The test suite uses an in-memory broker, simulated sockets with real Web Crypto and fake media tracks. PeerJS matches
 also depend on access to the public PeerJS broker and WebRTC connectivity
 between the two networks. There is no private signalling or TURN service
 provided by this repository.

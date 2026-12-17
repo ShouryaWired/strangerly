@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { setImmediate as flush } from "node:timers/promises";
-import { ChatEngine, createRoomCode } from "../src/lib/engine.ts";
+import { ChatEngine, createRoomCode, queueScope } from "../src/lib/engine.ts";
 
 const text = { kind: "random", video: false };
 const host = { kind: "host", code: "ABCD2345" };
@@ -604,4 +604,71 @@ test("a denied camera request falls back to the same text channel", async t => {
   assert.equal(a.send("hello"), true);
   await flush();
   assert.equal(b.events.at(-1).message.text, "hello");
+});
+
+test("production aliases share a queue while unrelated previews stay separate", () => {
+  const production = queueScope("strangerlychat.vercel.app");
+  assert.equal(queueScope("strangerlychat-756iyspyt-shourya-wired.vercel.app"), production);
+  assert.equal(queueScope("strangerlychat-shourya-wired.vercel.app"), production);
+  assert.notEqual(queueScope("strangerlychat-git-dev-shourya-wired.vercel.app"), production);
+  assert.notEqual(queueScope("localhost:3000"), production);
+  assert.match(queueScope("[::1]:3000"), /^[a-z0-9]+(-[a-z0-9]+)*$/);
+});
+
+test("a guest reclaims the main queue when the waiting peer vanishes before dialing", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make, peers } = network(t);
+  const a = make(), b = make(), c = make();
+  await a.start(text);
+  const seat = [...peers.keys()][0];
+  const pending = b.start(text);
+  a.hangUp();
+  await pending;
+  await flush();
+  t.mock.timers.tick(850);
+  await flush();
+  assert.ok(peers.has(seat));
+  await c.start(text);
+  await flush();
+  assert.equal(b.state, "connected");
+  assert.equal(c.state, "connected");
+  assert.ok(c.send("hello again"));
+  await flush();
+  assert.equal(b.events.at(-1).message.text, "hello again");
+});
+
+test("skipping ends the old conversation before matching someone else", async t => {
+  const { make } = network(t);
+  const a = make(), b = make(), c = make();
+  await Promise.all([a.start(text), b.start(text)]);
+  await flush();
+  await a.start(text);
+  await flush();
+  assert.equal(b.state, "partner-left");
+  await c.start(text);
+  await flush();
+  assert.equal(c.state, "connected");
+  assert.equal(a.state, "connected");
+  assert.equal(b.send("old chat"), false);
+});
+
+test("an offline search resumes once and cancellation prevents automatic re-entry", async t => {
+  const { make, peers } = network(t);
+  const a = make(), b = make();
+  await a.start(text);
+  a.networkChanged(false);
+  assert.equal(peers.size, 0);
+  await b.start(text);
+  a.networkChanged(true);
+  a.networkChanged(true);
+  await flush();
+  assert.equal(a.state, "connected");
+  assert.equal(b.state, "connected");
+  await a.start(text);
+  a.networkChanged(false);
+  a.hangUp();
+  a.networkChanged(true);
+  await flush();
+  assert.equal(a.state, "idle");
+  assert.equal(peers.size, 0);
 });

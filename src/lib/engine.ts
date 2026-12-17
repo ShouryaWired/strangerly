@@ -1,5 +1,6 @@
 "use client";
 
+import { TextRelay } from "./relay.ts";
 import type { Peer, DataConnection, MediaConnection } from "peerjs";
 
 export type ChatState = "idle" | "searching" | "connected" | "partner-left" | "error";
@@ -30,7 +31,7 @@ const PREFIX = "strangerly-v2";
 const REGISTER_MS = 10_000;
 const HANDSHAKE_MS = 12_000;
 const CONFIRM_MS = 5_000;
-const TAB_PROBE_MS = 3_500;
+const TAB_PROBE_MS = 350;
 const BLOCK_KEY = "strangerly.blocked.v2";
 const SERVER_ERROR = "Couldn’t reach the matching service. Check your connection and try again.";
 const ROOM_ERROR = "Couldn’t join this room. Check the code and ask the host to keep the room open.";
@@ -39,6 +40,15 @@ const CONFIRM_ERROR = "The chat opened but the other browser didn’t confirm. R
 
 export const ROOM_PATTERN = /^[A-Z2-9]{8}$/i;
 export const MESSAGE_LIMIT = 4000;
+
+// Production and its shared Vercel Drop link must rendezvous on the same ID.
+// Keep development servers and unlisted previews in their own queues.
+export function queueScope(host: string) {
+  const canonical = ["strangerlychat-756iyspyt-shourya-wired.vercel.app",
+    "strangerlychat-shourya-wired.vercel.app"].includes(host) ? "strangerlychat.vercel.app" : host;
+  // PeerJS rejects consecutive separators (including those in IPv6 hosts).
+  return canonical.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "local";
+}
 
 function uid() {
   return crypto.randomUUID();
@@ -103,6 +113,8 @@ export async function loadIceConfig(endpoint?: string): Promise<RTCConfiguration
 
 export class ChatEngine {
   private factory?: Factory;
+  private relay?: TextRelay;
+  private relayUrl = "";
   private readonly injectedFactory?: Factory;
   private listeners = new Set<Listener>();
   private session = 0;
@@ -116,6 +128,7 @@ export class ChatEngine {
   private search: Search = { kind: "random", video: false };
   private host = false;
   private failures = 0;
+  private paused = false;
   private seat = 0;
   private identity = "";
   private partner = "";
@@ -150,6 +163,7 @@ export class ChatEngine {
   }
 
   async start(search: Search) {
+    if (this.state === "connected" && !this.usingTab) this.write({ type: "bye" });
     this.reset();
     const session = this.session;
     this.search = search;
@@ -160,6 +174,24 @@ export class ChatEngine {
     }
     this.setState("searching");
     try {
+      this.identity ||= uid();
+      this.blocked = new Set([...this.blocked, ...readBlocks()]);
+      if (search.kind === "random" && !search.video && !this.injectedFactory) {
+        const endpoint = process.env.NEXT_PUBLIC_MATCH_URL;
+        if (endpoint) {
+          const url = new URL(endpoint, location.href);
+          const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+          if (url.protocol === "https:") url.protocol = "wss:";
+          if (url.protocol === "http:" && local) url.protocol = "ws:";
+          if (url.protocol !== "wss:" && !(url.protocol === "ws:" && local)) {
+            return this.fail("The matching service requires a secure endpoint.");
+          }
+          this.relayUrl = url.href;
+          if (navigator.onLine === false) this.networkChanged(false);
+          else this.openRelay();
+          return;
+        }
+      }
       if (this.injectedFactory) this.factory = this.injectedFactory;
       else {
         // Refresh credentials per search, including Next. Never import PeerJS at build time.
@@ -169,18 +201,75 @@ export class ChatEngine {
         if (session !== this.session) return;
         this.factory = id => new Peer(id, { secure: true, debug: 0, ...(config && { config }) });
       }
-      this.identity ||= uid();
-      this.blocked = new Set([...this.blocked, ...readBlocks()]);
-      this.register(search.kind !== "join");
+      if (search.kind === "random" && typeof navigator !== "undefined" && navigator.onLine === false) {
+        this.networkChanged(false);
+      } else if (!this.paused) this.register(search.kind !== "join");
     } catch {
       if (session === this.session) this.fail("This browser couldn’t start WebRTC. Try a recent browser over HTTPS.");
+    }
+  }
+
+  // Only resume an existing random search. Never reopen a closed chat or
+  // automatically join a private invitation on an online event.
+  networkChanged(online: boolean) {
+    if (this.state !== "searching" || this.search.kind !== "random") return;
+    if (!online) {
+      this.paused = true;
+      this.dropTransport();
+    } else if (this.paused) {
+      this.paused = false;
+      this.failures = this.seat = 0;
+      if (this.relayUrl) this.openRelay();
+      else if (this.factory && this.identity) this.register(true);
+    }
+  }
+
+  private openRelay() {
+    let candidate = "";
+    const lost = () => {
+      if (this.state === "connected") return this.finish("partner-left");
+      this.dropTransport();
+      if (++this.failures >= 5) return this.fail(SERVER_ERROR);
+      this.emit({ type: "notice", text: "Reconnecting to the matching service…" });
+      this.timer = setTimeout(() => this.openRelay(), 250 * 2 ** (this.failures - 1) + Math.random() * 200);
+    };
+    this.timer = setTimeout(lost, 7000);
+    try {
+      this.relay = new TextRelay(this.relayUrl, {
+        waiting: () => {
+          clearTimeout(this.timer);
+          this.emit({ type: "notice", text: "" });
+        },
+        matched: host => {
+          this.host = host;
+          clearTimeout(this.timer);
+          this.timer = setTimeout(lost, CONFIRM_MS);
+          this.emit({ type: "match", pending: true });
+          if (!this.write({ type: "hello", id: this.identity })) lost();
+        },
+        packet: data => {
+          if (this.state === "connected") return this.receive(data);
+          if (data.type === "hello" && !candidate && typeof data.id === "string" && data.id.length === 36) {
+            if (this.blocked.has(data.id) || readBlocks().has(data.id)) return lost();
+            candidate = data.id;
+            if (!this.write({ type: "ready" })) lost();
+          } else if (data.type === "ready" && candidate) {
+            clearTimeout(this.timer);
+            this.partner = candidate;
+            this.setState("connected");
+          } else lost();
+        },
+        lost,
+      });
+    } catch {
+      lost();
     }
   }
 
   private get address() {
     if (this.search.kind !== "random") return PREFIX + "-room-" + this.search.code.toUpperCase();
     // Preview builds and local development must not join the public queue.
-    const scope = typeof location === "undefined" ? "test" : location.host.replace(/[^a-z0-9]/gi, "-");
+    const scope = typeof location === "undefined" ? "test" : queueScope(location.host);
     return PREFIX + "-" + scope + (this.search.video ? "-video-" : "-text-") + this.seat;
   }
 
@@ -234,7 +323,11 @@ export class ChatEngine {
         if (this.search.kind === "random") this.register(false);
         else this.fail("This room code is in use. Create a new room.");
       } else if (err.type === "peer-unavailable") {
-        this.missed();
+        // The waiting peer departed between the ID collision and our dial.
+        // Reclaim the same seat instead of waiting in an empty overflow queue.
+        if (!host && this.search.kind === "random" && ++this.failures < 8) {
+          this.retrySeat(this.seat);
+        } else if (!host) this.fail(this.search.kind === "random" ? SERVER_ERROR : ROOM_ERROR);
       } else if (err.type === "webrtc") {
         // One failed ICE candidate need not invalidate the entire negotiation.
         if (!this.conn) this.missed();
@@ -273,7 +366,7 @@ export class ChatEngine {
     if (this.search.kind === "random" && !this.host) {
       if (++this.failures >= 8) {
         this.fail("Couldn’t establish a peer connection. Try a different network or a private room.");
-      } else this.retrySeat((this.seat + 1) % 4);
+      } else this.retrySeat(this.failures === 1 ? this.seat : (this.seat + 1) % 4);
     } else if (this.host) {
       clearTimeout(this.timer);
       const pending = this.conn;
@@ -440,6 +533,7 @@ export class ChatEngine {
 
   private write(payload: object) {
     try {
+      if (this.relay) return this.relay.send(payload);
       if (this.usingTab && this.tabChannel) {
         this.tabChannel.postMessage(payload);
         return true;
@@ -505,6 +599,14 @@ export class ChatEngine {
       stream.getTracks().forEach(track => {
         track.onended = () => { if (this.stream === stream) this.stopVideo(); };
       });
+      // Text relay users only download PeerJS and request ICE credentials on video opt-in.
+      if (!this.factory) {
+        const [{ Peer }, config] = await Promise.all([
+          import("peerjs"), loadIceConfig(process.env.NEXT_PUBLIC_ICE_SERVERS_URL),
+        ]);
+        if (attempt !== this.mediaAttempt) return;
+        this.factory = id => new Peer(id, { secure: true, debug: 0, ...(config && { config }) });
+      }
       const peer = this.factory!(PREFIX + "-media-" + uid());
       this.videoPeer = peer;
       const failed = () => {
@@ -618,12 +720,14 @@ export class ChatEngine {
   }
 
   private dropTransport() {
-    if (this.conn && this.search.kind === "random" && this.state === "searching") {
+    if ((this.relay || this.conn) && this.search.kind === "random" && this.state === "searching") {
       this.emit({ type: "match", pending: false });
     }
     clearTimeout(this.timer);
     clearTimeout(this.helloTimer);
     this.closeTabChannel();
+    this.relay?.close();
+    this.relay = undefined;
     const peer = this.peer;
     const conn = this.conn;
     // Invalidate first. PeerJS may synchronously emit close on destroy.
@@ -634,6 +738,9 @@ export class ChatEngine {
 
   private reset() {
     this.session += 1;
+    this.paused = false;
+    this.factory = undefined;
+    this.relayUrl = "";
     this.dropTransport();
     this.stopVideo(false);
     this.partner = "";

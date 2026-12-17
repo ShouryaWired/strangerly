@@ -62,10 +62,10 @@ export default function ChatClient() {
               <h1>Talk to<br/>someone <em>new.<svg viewBox="0 0 160 16" aria-hidden="true">
                 <path d="M3 13Q61 -2 157 6Q86 6 43 14L72 7Z" fill="currentColor" />
               </svg></em></h1>
-              <p>Meet a stranger for a one-on-one chat. Start with a message or say hello on video.</p>
+              <p>Start a one-on-one text chat. Your camera and microphone stay off unless you choose video.</p>
               <div className="actions">
                 <button className="btn primary" onClick={() => chat.random(false)}>
-                  <IconChat size={23}/> Text chat <IconArrow className="arrow" size={20}/>
+                  <IconChat size={23}/> Start chatting <IconArrow className="arrow" size={20}/>
                 </button>
                 <button className="btn" onClick={() => setPanel("video")}>
                   <IconVideo size={22}/> Video chat
@@ -77,8 +77,8 @@ export default function ChatClient() {
           </section>
           <section className="wrap benefits" aria-label="Chat features">
             <div><IconGhost/><div><h2>No sign-up</h2><p>Leave your name and profile out of it.</p></div></div>
-            <div><IconLock/><div><h2>No chat history</h2><p>Messages stay between browsers.</p></div></div>
-            <div><IconSkip/><div><h2>Skip anytime</h2><p>Press Esc or tap Next to move on.</p></div></div>
+            <div><IconLock/><div><h2>No chat history</h2><p>We don’t save a transcript.</p></div></div>
+            <div><IconSkip/><div><h2>Skip anytime</h2><p>Press Esc or tap Skip to move on.</p></div></div>
           </section>
           <section className="wrap faq" id="how">
             <div>
@@ -116,7 +116,10 @@ export default function ChatClient() {
   }
 
   if (chat.state === "searching" || chat.state === "error") {
-    return <Waiting key={chat.session + chat.state} chat={chat}/>;
+    return <Waiting key={chat.session + chat.state} chat={chat} editRoom={() => {
+      chat.leave();
+      setPanel("room");
+    }} />;
   }
 
   return <Conversation key={chat.session} chat={chat}/>;
@@ -182,9 +185,9 @@ function StartDialog({ panel, invite, close, chat }: {
   );
 }
 
-function Waiting({ chat }: { chat: Chat }) {
+function Waiting({ chat, editRoom }: { chat: Chat; editRoom: () => void }) {
   const { search, roomCode, state } = chat;
-  const [slow, setSlow] = useState(false);
+  const [seconds, setSeconds] = useState(0);
   const [link, setLink] = useState("");
   const random = search.kind === "random";
   const host = search.kind === "host";
@@ -192,8 +195,9 @@ function Waiting({ chat }: { chat: Chat }) {
 
   useEffect(() => {
     if (error || !random) return;
-    const timer = setTimeout(() => setSlow(true), 25000);
-    return () => clearTimeout(timer);
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
   }, [error, random]);
 
   useEffect(() => {
@@ -215,29 +219,36 @@ function Waiting({ chat }: { chat: Chat }) {
   }
 
   const title = error ? "Connection failed" :
+    random && chat.offline ? "You’re offline" :
     random && chat.connecting ? "Match found" :
-    random ? (search.video ? "Finding a video chat…" : "Finding a text chat…") :
+    random ? (search.video ? "Finding a video chat…" : "Finding someone…") :
     host ? (roomCode ? "Waiting for your guest" : "Creating your room…") : "Joining your room…";
 
   return (
     <main className="waiting">
-      <Brand/>
-      <section className="stack" aria-live="polite">
+      <Brand onHome={chat.leave}/>
+      <section className="stack">
         <span className={error ? "status-icon" : "status-icon pulse"}>
           {error ? <IconClose size={34}/> : random ? <IconChat size={34}/> : <IconLock size={34}/>}
         </span>
-        <h1>{title}</h1>
+        <h1 role="status">{title}</h1>
+        {random && !error && <div className="queue-time" role="timer">
+          {search.video ? "Video" : "Text"} chat · {String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
+        </div>}
         {error ? (
           <>
             <p role="alert">{chat.detail}</p>
             <button className="btn primary" onClick={chat.retry}>{host ? "Create new room" : "Try again"}</button>
+            {search.kind === "join" && <button className="text-button" onClick={editRoom}>Enter another code</button>}
+            {random && search.video && <button className="text-button" onClick={() => chat.random(false)}>Try text chat</button>}
           </>
         ) : random ? (
           <>
-            <p>{chat.connecting ? "Connecting the two browsers. Keep this tab open." :
-              slow ? "Still waiting for a match. You can keep waiting or invite a friend to a private room." :
+            <p>{chat.offline ? "Search paused. We’ll resume when you’re back online." :
+              chat.connecting ? "Confirming your match…" :
+              seconds >= 20 ? "Still looking. Stay here to keep searching, or invite someone to a private room." :
               "Keep this tab open. Someone else needs to choose the same chat mode on this site."}</p>
-            <button className="btn compact" onClick={chat.host}><IconUsers/> Create private room</button>
+            {!chat.offline && !chat.connecting && seconds >= 20 && <button className="btn compact" onClick={chat.host}><IconUsers/> Create private room</button>}
           </>
         ) : roomCode ? (
           <>
@@ -248,7 +259,7 @@ function Waiting({ chat }: { chat: Chat }) {
           </>
         ) : <p>Connecting to the matching service…</p>}
         {chat.notice && <p role="status">{chat.notice}</p>}
-        <button className="text-button" onClick={chat.leave}>{error ? "Back to start" : "Cancel"}</button>
+        <button className={error ? "text-button" : "btn compact"} onClick={chat.leave}>{error ? "Back to start" : "Cancel"}{!error && <kbd className="wide">Esc</kbd>}</button>
       </section>
       <span className="fine"><IconShield size={16}/> Keep your personal details private.</span>
     </main>

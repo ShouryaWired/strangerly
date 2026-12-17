@@ -11,6 +11,7 @@ export function useChat() {
   const [state, setState] = useState<ChatState>("idle");
   const [search, setSearch] = useState<Search>({ kind: "random", video: false });
   const [detail, setDetail] = useState("");
+  const [offline, setOffline] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [localChat, setLocalChat] = useState(false);
   const [roomCode, setRoomCode] = useState("");
@@ -21,6 +22,7 @@ export function useChat() {
   const [requesting, setRequesting] = useState(false);
   const [videoRequest, setVideoRequest] = useState(false);
   const [notice, setNotice] = useState("");
+  const lastTyping = useRef(0);
   const typingTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -31,6 +33,7 @@ export function useChat() {
           window.clearTimeout(typingTimer.current);
           window.clearTimeout(incomingTimer);
           setTyping(false);
+          lastTyping.current = 0;
           setState(event.state);
           setConnecting(false);
           if (event.state !== "partner-left") setLocalChat(Boolean(event.local));
@@ -65,8 +68,21 @@ export function useChat() {
       }
     });
     const leave = () => engine.hangUp();
+    const network = () => {
+      setOffline(!navigator.onLine);
+      engine.networkChanged(navigator.onLine);
+    };
+    window.addEventListener("online", network);
+    window.addEventListener("offline", network);
+    const back = () => {
+      if (engine.state !== "idle") leave();
+    };
+    window.addEventListener("popstate", back);
     window.addEventListener("pagehide", leave);
     return () => {
+      window.removeEventListener("online", network);
+      window.removeEventListener("offline", network);
+      window.removeEventListener("popstate", back);
       window.removeEventListener("pagehide", leave);
       unsubscribe();
       window.clearTimeout(typingTimer.current);
@@ -82,26 +98,44 @@ export function useChat() {
   }, [notice]);
 
   function start(target: Search) {
+    // One history entry per visit, even across retries and skips.
+    if (engine.state === "idle" && !window.history.state?.strangerlyChat) {
+      window.history.pushState({ strangerlyChat: true }, "", "#chat");
+    }
+    setOffline(!navigator.onLine);
     setSession(n => n + 1);
     setSearch(target);
     void engine.start(target);
   }
 
+  function exit(block = false) {
+    if (block) {
+      engine.blockPartner();
+      setNotice("Blocked this session and left the chat.");
+    } else engine.hangUp();
+    if (window.history.state?.strangerlyChat) window.history.back();
+  }
+
   function notifyTyping(on: boolean) {
     window.clearTimeout(typingTimer.current);
-    engine.setTyping(on);
+    // Repeated keystrokes only need to refresh the remote three-second indicator.
+    const now = Date.now();
+    if (!on || now - lastTyping.current > 1000) {
+      engine.setTyping(on);
+      lastTyping.current = on ? now : 0;
+    }
     if (on) typingTimer.current = window.setTimeout(() => engine.setTyping(false), 1500);
   }
 
   return {
-    session, state, search, detail, connecting, localChat, roomCode, messages, typing, localStream, remoteStream,
+    session, state, search, detail, offline, connecting, localChat, roomCode, messages, typing, localStream, remoteStream,
     requesting, videoRequest, notice, setNotice,
     random: (video: boolean) => start({ kind: "random", video }),
     host: () => start({ kind: "host", code: createRoomCode() }),
     join: (code: string) => start({ kind: "join", code }),
     retry: () => start(search.kind === "host" ? { kind: "host", code: createRoomCode() } : search),
-    leave: () => engine.hangUp(),
-    block: () => { engine.blockPartner(); setNotice("Blocked this session and left the chat."); },
+    leave: () => exit(),
+    block: () => exit(true),
     startVideo: () => void engine.startVideo(),
     stopVideo: () => engine.stopVideo(),
     notifyTyping,

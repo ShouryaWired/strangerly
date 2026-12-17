@@ -67,6 +67,8 @@ export function Conversation({ chat }: { chat: Chat }) {
   const [askVideo, setAskVideo] = useState(false);
   const thread = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const atBottom = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
   const active = chat.state === "connected";
   const random = chat.search.kind === "random";
   const partner = chat.localChat ? "Other tab" : random ? "Stranger" : "Room partner";
@@ -75,7 +77,9 @@ export function Conversation({ chat }: { chat: Chat }) {
 
   useEffect(() => {
     const element = thread.current!;
-    element.scrollTop = element.scrollHeight;
+    if (atBottom.current) {
+      element.scrollTop = element.scrollHeight;
+    }
   }, [chat.messages, chat.typing, active, video]);
 
   useEffect(() => {
@@ -91,8 +95,13 @@ export function Conversation({ chat }: { chat: Chat }) {
     return () => window.removeEventListener("keydown", key);
   }, [chat, emoji, askVideo, invite, random, active]);
 
+  useEffect(() => {
+    if (window.matchMedia("(pointer: fine)").matches) input.current?.focus();
+  }, []);
+
   function send() {
     if (!draft.trim() || !chat.send(draft)) return;
+    atBottom.current = true;
     setDraft("");
     setEmoji(false);
     input.current?.focus();
@@ -101,15 +110,10 @@ export function Conversation({ chat }: { chat: Chat }) {
   return (
     <main className="conversation">
       <header className="wrap bar">
-        <Brand/>
+        <Brand onHome={chat.leave}/>
         <nav aria-label="Conversation">
           <Sounds/>
           <button className="btn compact" onClick={chat.leave}>Leave</button>
-          {random && (
-            <button className="btn compact primary" onClick={chat.retry} title="Next match (Esc)">
-              <IconSkip size={16}/> {chat.search.kind === "random" && chat.search.video ? "Next video" : "Next"}
-            </button>
-          )}
         </nav>
       </header>
 
@@ -117,7 +121,7 @@ export function Conversation({ chat }: { chat: Chat }) {
         <header className="chat-header">
           <div className="who">
             <strong>{partner}</strong>
-            <span className="status" role="status">{active ? "Connected" : "Disconnected"} {active && <Clock/>}</span>
+            <span className={active ? "status online" : "status"} role="status">{active ? "Connected" : "Disconnected"} {active && <Clock/>}</span>
           </div>
           {active && (
             <>
@@ -155,13 +159,17 @@ export function Conversation({ chat }: { chat: Chat }) {
             </div>
           )}
           <div className="messages">
-            <div className="thread" ref={thread} role="log" aria-label="Messages" aria-live="polite">
+            <div className="thread" ref={thread} onScroll={e => {
+              const list = e.currentTarget;
+              atBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+              setShowLatest(!atBottom.current);
+            }} role="log" aria-label="Messages" aria-live="polite">
               <p className="fine centered">Keep personal details private. You can leave at any time.</p>
               {!chat.messages.length && active && (
                 <div className="hello">
                   <IconChat size={34}/>
                   <h2>Say hello</h2>
-                  <p>Need an opener? Try this one.</p>
+                  <p>Try an opener or write your own.</p>
                   <button className="btn compact" onClick={() => {
                     setDraft("What song have you had on repeat lately?");
                     input.current?.focus();
@@ -177,8 +185,15 @@ export function Conversation({ chat }: { chat: Chat }) {
               {chat.typing && active && <p className="fine">{partner} is typing…</p>}
             </div>
 
+            {showLatest && <button className="latest" onClick={() => {
+              const list = thread.current!;
+              list.scrollTop = list.scrollHeight;
+            }}>Latest messages ↓</button>}
             {active ? (
               <form className="composer" onSubmit={e => { e.preventDefault(); send(); }}>
+                {random && <button type="button" className="btn compact skip" onClick={chat.retry} title="Skip to the next match (Esc)">
+                  <IconSkip size={16}/> Skip <kbd className="wide">Esc</kbd>
+                </button>}
                 {emoji && <div className="emoji">
                   {EMOJIS.map(value => (
                     <button key={value} className="icon-btn" type="button" onClick={() => {
@@ -191,7 +206,7 @@ export function Conversation({ chat }: { chat: Chat }) {
                   ))}
                 </div>}
                 <button type="button" className="icon-btn smile" aria-label="Emoji" aria-expanded={emoji} onClick={() => setEmoji(!emoji)}>☺</button>
-                <textarea ref={input} rows={1} maxLength={MESSAGE_LIMIT} aria-label="Message" placeholder="Write a message…"
+                <textarea ref={input} rows={1} maxLength={MESSAGE_LIMIT} aria-label="Message" placeholder="Say something…"
                   value={draft} onChange={e => {
                     setDraft(e.target.value);
                     chat.notifyTyping(Boolean(e.target.value.trim()));
@@ -205,7 +220,8 @@ export function Conversation({ chat }: { chat: Chat }) {
               </form>
             ) : (
               <div className="banner">
-                <span>{partner} left. Leave to clear these messages.</span>
+                <span>{partner} left the chat.</span>
+                {random && <button className="btn compact primary" onClick={chat.retry}><IconSkip size={16}/> Next chat</button>}
                 <button className="btn compact" onClick={chat.leave}>Back to start</button>
               </div>
             )}

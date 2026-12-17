@@ -32,8 +32,8 @@ export default function TermsPage() {
 
       <h2>3. Your responsibility</h2>
       <p>
-        You are responsible for what you type and what you show on camera. Because conversations
-        are peer to peer, we cannot review, moderate or retrieve them. If you break the law, that
+        You are responsible for what you type and what you show on camera. We do not save chat
+        transcripts and cannot retrieve them after a chat ends. If you break the law, that
         is between you and the authorities.
       </p>
 

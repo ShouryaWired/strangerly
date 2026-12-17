@@ -4,30 +4,36 @@ import { PageShell } from "@/components/site/page-shell";
 export const metadata: Metadata = {
   title: "Privacy",
   description:
-    "Strangerly privacy policy: what we collect (almost nothing), what we never collect, and how peer-to-peer messaging changes the usual privacy equation.",
+    "How Strangerly connects people, routes messages and handles chat data.",
 };
 
 export default function PrivacyPage() {
   return (
     <PageShell
       eyebrow="Privacy"
-      title="We cannot read your messages. That is the point."
-      intro="This page explains what little information Strangerly handles, and why the usual privacy-policy language about message retention does not really apply here."
+      title="What happens to your chat?"
+      intro="Strangerly has no accounts or message database. Your partner can still save or record what you share."
     >
       <h2>The short version</h2>
       <p>
-        Strangerly has no user accounts and no message database. Conversations are carried
-        directly over WebRTC. If a text chat pairs two tabs of the same browser,
-        the tabs can exchange text locally when WebRTC stalls. We do not receive, store
-        or read your messages or your video.
+        Random text chats can use a matching server operated on Cloudflare. Your browser
+        encrypts messages before forwarding them through this server. It handles connection
+        metadata such as IP addresses, temporary public keys, pairings, timing and message
+        sizes. The app keeps routing details while sockets are open and does not save a
+        transcript. The key exchange relies on the matching service and does not verify
+        the other person’s identity.
+      </p>
+      <p>
+        Private rooms, video and deployments without a matching server use WebRTC.
+        Two tabs in the same browser can also exchange text locally.
       </p>
 
-      <h2>What we do not collect</h2>
+      <h2>What Strangerly does not save</h2>
       <ul>
         <li>Names, email addresses, phone numbers or passwords — there are no accounts.</li>
-        <li>The text of your messages, which travel peer to peer.</li>
-        <li>Your video or audio, which travel peer to peer.</li>
-        <li>A list of who you talked to, because we never see who you talked to.</li>
+        <li>The text of your messages.</li>
+        <li>Your video or audio.</li>
+        <li>A history of your chat partners.</li>
         <li>Advertising profiles or cross-site tracking identifiers.</li>
       </ul>
 
