@@ -181,19 +181,78 @@ test("two real BroadcastChannel endpoints can rescue a stalled private data chan
   assert.equal(a.send("gone"), false);
 });
 
-test("local fallback never pairs a missing peer, an unrelated room, or a public search", async t => {
+test("local fallback never pairs a missing peer, an unrelated room, or video searches", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { make } = network(t, { local: true, onChannel() {} });
   const a = make(), b = make(), c = make(), d = make();
   await a.start(host);
   await b.start({kind: "join", code: "ZZZZ2222"});
-  await c.start(text);
-  await d.start(text);
+  await c.start({kind: "random", video: true});
+  await d.start({kind: "random", video: true});
   await flush();
   t.mock.timers.tick(8000);
   for (let i = 0; i < 10; i++) await flush();
   assert.equal(b.state, "error");
   for (const p of [a, c, d]) assert.equal(p.state, "searching");
+});
+
+test("a real same-browser text match needs two searches and releases its queue slot", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { make, peers, devices } = network(t, { local: true, negotiating: true, onChannel() {} });
+  const a = make(), b = make(), c = make(), d = make();
+  for (const [first, second] of [[a, b], [c, d]]) {
+    await first.start(text);
+    await flush();
+    t.mock.timers.tick(30000);
+    await flush();
+    assert.equal(first.state, "searching");
+    assert.equal(first.events.some(e => e.type === "match" && e.pending), false);
+    await second.start(text);
+    await flush();
+    for (const end of [first, second]) {
+      assert.deepEqual(end.events.at(-1), { type: "match", pending: true });
+      assert.equal(end.state, "searching");
+    }
+    t.mock.timers.tick(3500);
+    for (let i = 0; i < 12; i++) await flush();
+    for (const end of [first, second]) {
+      assert.equal(end.state, "connected");
+      assert.equal(end.events.find(e => e.state === "connected").local, true);
+    }
+    assert.equal(peers.size, 0);
+  }
+  assert.ok(a.send("one"));
+  assert.ok(b.send("two"));
+  await flush();
+  await flush();
+  assert.equal(a.events.at(-1).message.text, "two");
+  assert.equal(b.events.at(-1).message.text, "one");
+  assert.equal(c.events.some(e => e.type === "message"), false);
+  a.hangUp();
+  await flush();
+  await flush();
+  assert.equal(b.state, "partner-left");
+  assert.equal(d.state, "connected");
+  assert.equal(devices.length, 0);
+});
+
+test("when a remote random match times out both users return to searching with an explanation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const { make } = network(t, { negotiating: true, onChannel() {} });
+  const a = make(), b = make();
+  await a.start(text);
+  await b.start(text);
+  await flush();
+  t.mock.timers.tick(12000);
+  t.mock.timers.tick(12000);
+  await flush();
+  for (const end of [a, b]) {
+    assert.equal(end.state, "searching");
+    assert.deepEqual(end.events.filter(e => e.type === "match").map(e => e.pending), [true, false]);
+    assert.ok(end.events.some(e => e.type === "notice" && e.text.includes("WebRTC")));
+    assert.equal(end.events.some(e => e.state === "connected"), false);
+  }
 });
 
 test("a working WebRTC connection stays preferred even when tabs can communicate locally", async t => {

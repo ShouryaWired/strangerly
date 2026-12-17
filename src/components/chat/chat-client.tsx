@@ -215,6 +215,7 @@ function Waiting({ chat }: { chat: Chat }) {
   }
 
   const title = error ? "Connection failed" :
+    random && chat.connecting ? "Match found" :
     random ? (search.video ? "Finding a video chat…" : "Finding a text chat…") :
     host ? (roomCode ? "Waiting for your guest" : "Creating your room…") : "Joining your room…";
 
@@ -233,8 +234,9 @@ function Waiting({ chat }: { chat: Chat }) {
           </>
         ) : random ? (
           <>
-            <p>{slow ? "Still searching. You can keep waiting or invite a friend to a private room." :
-              "Keep this tab open. You’ll connect when someone else is looking for the same kind of chat."}</p>
+            <p>{chat.connecting ? "Connecting the two browsers. Keep this tab open." :
+              slow ? "Still waiting for a match. You can keep waiting or invite a friend to a private room." :
+              "Keep this tab open. Someone else needs to choose the same chat mode on this site."}</p>
             <button className="btn compact" onClick={chat.host}><IconUsers/> Create private room</button>
           </>
         ) : roomCode ? (

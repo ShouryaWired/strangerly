@@ -11,6 +11,8 @@ export function useChat() {
   const [state, setState] = useState<ChatState>("idle");
   const [search, setSearch] = useState<Search>({ kind: "random", video: false });
   const [detail, setDetail] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [localChat, setLocalChat] = useState(false);
   const [roomCode, setRoomCode] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typing, setTyping] = useState(false);
@@ -30,11 +32,17 @@ export function useChat() {
           window.clearTimeout(incomingTimer);
           setTyping(false);
           setState(event.state);
+          setConnecting(false);
+          if (event.state !== "partner-left") setLocalChat(Boolean(event.local));
           setDetail(event.detail ?? "");
           setRoomCode("");
           setNotice("");
           if (event.state !== "partner-left") setMessages([]);
           if (event.state === "connected") play("connected");
+          break;
+        case "match":
+          setConnecting(event.pending);
+          if (event.pending) setNotice("");
           break;
         case "message":
           if (event.message.from === "them") {
@@ -86,7 +94,7 @@ export function useChat() {
   }
 
   return {
-    session, state, search, detail, roomCode, messages, typing, localStream, remoteStream,
+    session, state, search, detail, connecting, localChat, roomCode, messages, typing, localStream, remoteStream,
     requesting, videoRequest, notice, setNotice,
     random: (video: boolean) => start({ kind: "random", video }),
     host: () => start({ kind: "host", code: createRoomCode() }),

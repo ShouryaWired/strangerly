@@ -15,7 +15,8 @@ export type ChatMessage = {
 };
 
 export type EngineEvent =
-  | { type: "state"; state: ChatState; detail?: string }
+  | { type: "state"; state: ChatState; detail?: string; local?: boolean }
+  | { type: "match"; pending: boolean }
   | { type: "message"; message: ChatMessage }
   | { type: "typing"; typing: boolean }
   | { type: "local-stream" | "remote-stream"; stream: MediaStream | null }
@@ -58,8 +59,51 @@ function readBlocks(): Set<string> {
   return new Set();
 }
 
+// Only a public credential endpoint belongs in the static bundle. The service
+// should issue short-lived TURN credentials and keep provider secrets private.
+export async function loadIceConfig(endpoint?: string): Promise<RTCConfiguration | undefined> {
+  if (!endpoint) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "https:" || url.username || url.password) return;
+    const response = await fetch(url, {
+      signal: controller.signal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    });
+    if (!response.ok) return;
+    const body = await response.json();
+    const servers: unknown = Array.isArray(body) ? body : body?.iceServers;
+    if (!Array.isArray(servers)) return;
+    const iceServers: RTCIceServer[] = [];
+    for (const server of servers) {
+      const urls = Array.isArray(server?.urls) ? server.urls : [server?.urls];
+      for (const value of urls) {
+        if (typeof value !== "string") continue;
+        if (/^stuns?:[^\s/?#@]+$/i.test(value)) iceServers.push({ urls: value });
+        else if (/^turns?:[^\s/?#@]+(?:\?transport=(?:udp|tcp))?$/i.test(value) &&
+            typeof server.username === "string" && server.username &&
+            typeof server.credential === "string" && server.credential) {
+          iceServers.push({ urls: value, username: server.username, credential: server.credential });
+        }
+      }
+    }
+    if (!iceServers.some(server => server.credential)) return;
+    if (!iceServers.some(server => !server.credential)) {
+      iceServers.unshift({ urls: "stun:stun.l.google.com:19302" });
+    }
+    return { iceServers };
+  } catch {
+    // A failed credential request must not disable direct connections.
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class ChatEngine {
   private factory?: Factory;
+  private readonly injectedFactory?: Factory;
   private listeners = new Set<Listener>();
   private session = 0;
   private peer: Peer | null = null;
@@ -88,7 +132,7 @@ export class ChatEngine {
   state: ChatState = "idle";
 
   constructor(factory?: Factory) {
-    this.factory = factory;
+    this.injectedFactory = factory;
   }
 
   on(listener: Listener) {
@@ -102,7 +146,7 @@ export class ChatEngine {
 
   private setState(state: ChatState, detail?: string) {
     this.state = state;
-    this.emit({ type: "state", state, detail });
+    this.emit({ type: "state", state, detail, local: this.usingTab });
   }
 
   async start(search: Search) {
@@ -116,11 +160,14 @@ export class ChatEngine {
     }
     this.setState("searching");
     try {
-      if (!this.factory) {
-        // PeerJS depends on browser APIs. Never evaluate it during static export.
-        const { Peer } = await import("peerjs");
+      if (this.injectedFactory) this.factory = this.injectedFactory;
+      else {
+        // Refresh credentials per search, including Next. Never import PeerJS at build time.
+        const [{ Peer }, config] = await Promise.all([
+          import("peerjs"), loadIceConfig(process.env.NEXT_PUBLIC_ICE_SERVERS_URL),
+        ]);
         if (session !== this.session) return;
-        this.factory = id => new Peer(id, { secure: true, debug: 0 });
+        this.factory = id => new Peer(id, { secure: true, debug: 0, ...(config && { config }) });
       }
       this.identity ||= uid();
       this.blocked = new Set([...this.blocked, ...readBlocks()]);
@@ -219,6 +266,10 @@ export class ChatEngine {
   private missed(detail = ROOM_ERROR) {
     clearTimeout(this.helloTimer);
     this.closeTabChannel();
+    if (this.search.kind === "random" && this.host) this.emit({ type: "match", pending: false });
+    if (detail !== ROOM_ERROR && (this.host || this.search.kind === "random")) {
+      this.emit({ type: "notice", text: detail });
+    }
     if (this.search.kind === "random" && !this.host) {
       if (++this.failures >= 8) {
         this.fail("Couldn’t establish a peer connection. Try a different network or a private room.");
@@ -229,15 +280,15 @@ export class ChatEngine {
       this.conn = null;
       pending?.close();
       if (this.seat) this.timer = setTimeout(() => this.retrySeat(0), 15_000);
-      if (detail !== ROOM_ERROR) this.emit({ type: "notice", text: detail });
     } else this.fail(detail);
   }
 
-  // A same-device private invite can still work when the browser blocks WebRTC
+  // A same-browser text match can still work when the browser blocks WebRTC
   // loopback. Scope the channel to a specific PeerServer offer, including
   // the random guest and connection IDs. Never broadcast to the whole room.
   private watchLocalPeer(conn: DataConnection, activate: () => void, receive: (data: unknown) => void) {
-    if (this.search.kind === "random" || !conn.connectionId || typeof BroadcastChannel === "undefined") return;
+    if ((this.search.kind === "random" && this.search.video) ||
+        !conn.connectionId || typeof BroadcastChannel === "undefined") return;
     const guest = this.host ? conn.peer : this.peer?.id;
     if (!guest || !/^strangerly-v2-guest-[a-f0-9-]{36}$/.test(guest)) return;
     let channel: BroadcastChannel;
@@ -284,6 +335,16 @@ export class ChatEngine {
     this.conn = conn;
     clearTimeout(this.timer);
     const pc = conn.peerConnection;
+    if (this.search.kind === "random" && pc) {
+      // An occupied queue slot alone does not prove that a peer answered.
+      const answered = () => {
+        if (this.conn !== conn || this.state !== "searching" || !pc.remoteDescription) return;
+        pc.removeEventListener("signalingstatechange", answered);
+        this.emit({ type: "match", pending: true });
+      };
+      pc.addEventListener("signalingstatechange", answered);
+      answered();
+    }
     const routes = new Set<string>();
     pc?.addEventListener("icecandidate", event => {
       if (event.candidate?.type) routes.add(event.candidate.type);
@@ -323,7 +384,7 @@ export class ChatEngine {
     const closed = () => {
       if (this.conn !== conn || this.usingTab) return;
       if (this.state === "connected") this.finish("partner-left");
-      else this.missed();
+      else this.missed(started ? CONFIRM_ERROR : pc?.remoteDescription ? NETWORK_ERROR : ROOM_ERROR);
     };
     conn.on("open", opened);
     conn.on("close", closed);
@@ -557,6 +618,9 @@ export class ChatEngine {
   }
 
   private dropTransport() {
+    if (this.conn && this.search.kind === "random" && this.state === "searching") {
+      this.emit({ type: "match", pending: false });
+    }
     clearTimeout(this.timer);
     clearTimeout(this.helloTimer);
     this.closeTabChannel();

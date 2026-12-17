@@ -29,6 +29,37 @@ on automatic. The app needs no GitHub or Vercel access tokens at runtime.
 Set `NEXT_PUBLIC_SITE_URL` to an absolute HTTPS URL to override the production
 domain used for link previews. Invite links always use the current origin.
 
+### WebRTC relay for restricted networks
+
+PeerJS handles discovery. If ICE reports only `host` and `srflx` candidates and
+the peers cannot reach each other, they have no working TURN relay. PeerJS
+[discontinued its free TURN service](https://github.com/orgs/peers/discussions/1172).
+
+To provide a relay, set `NEXT_PUBLIC_ICE_SERVERS_URL` before building to a public
+HTTPS endpoint that returns a JSON array of WebRTC ICE servers or an object
+with an `iceServers` array. Allow cross-origin GET from the site if necessary.
+Use a rate-limited service that issues short-lived credentials. The URL is
+visible in the browser. Never put provider secrets in it or in the repository.
+For example, the service can return this shape with temporary values.
+
+```json
+{
+  "iceServers": [
+    { "urls": "stun:relay.example:3478" },
+    {
+      "urls": ["turn:relay.example:3478?transport=udp", "turns:relay.example:443?transport=tcp"],
+      "username": "temporary-user",
+      "credential": "temporary-password"
+    }
+  ]
+}
+```
+
+Each search requests new credentials for the text and video peers. If the
+endpoint is absent or unavailable, the app keeps PeerJS defaults. Rebuild
+and redeploy after changing the endpoint. A Vercel Drop upload serves the
+compiled files and cannot read project environment variables at runtime.
+
 ### Publish from Terminal
 
 Run `python3 scripts/publish.py --check` to inspect the local release without
@@ -55,10 +86,11 @@ not install a GitHub integration.
 - A room host gets a code after registration succeeds. An invite such as
   `/chat/#room=ABCD2345` fills the join form. The guest confirms before
   connecting. Only one guest is accepted. Treat the link as confidential.
-- If a private room stalls between tabs in the same browser, the two tabs
+- If a private room or a random text match stalls between tabs in the same browser, the two tabs
   can exchange text using a BroadcastChannel scoped to their PeerJS offer.
   The room code alone cannot select this channel. Both tabs still have to
-  confirm the session. Video and connections between devices require WebRTC.
+  confirm the session. Local matches are labelled "Other tab". Video and
+  connections between devices require WebRTC.
 - Video uses separate temporary PeerJS endpoints. A text chat can become a
   video call only if each person opts in. Declining, leaving, or timing out
   releases camera and microphone tracks.

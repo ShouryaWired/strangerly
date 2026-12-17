@@ -69,7 +69,7 @@ export function Conversation({ chat }: { chat: Chat }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const active = chat.state === "connected";
   const random = chat.search.kind === "random";
-  const partner = random ? "Stranger" : "Room partner";
+  const partner = chat.localChat ? "Other tab" : random ? "Stranger" : "Room partner";
   const video = Boolean(chat.localStream || chat.requesting);
   const invite = chat.videoRequest && !video;
 

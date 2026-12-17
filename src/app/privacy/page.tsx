@@ -17,7 +17,7 @@ export default function PrivacyPage() {
       <h2>The short version</h2>
       <p>
         Strangerly has no user accounts and no message database. Conversations are carried
-        directly over WebRTC. If a private room is open in two tabs of the same browser,
+        directly over WebRTC. If a text chat pairs two tabs of the same browser,
         the tabs can exchange text locally when WebRTC stalls. We do not receive, store
         or read your messages or your video.
       </p>
@@ -45,9 +45,10 @@ export default function PrivacyPage() {
         connection details through the PeerJS signalling service. This service sees IP
         addresses and connection identifiers, including the room code for a private room.
         Direct connections can also reveal your IP address to your chat partner.
-        Video and audio may pass through WebRTC relay servers
-        when a direct connection is not possible; those relays carry encrypted media and cannot
-        read it.
+        If a relay is configured, the browser requests connection credentials from
+        its provider when a search starts. The provider sees the browser’s IP address.
+        When a direct connection fails, a WebRTC relay can forward encrypted messages,
+        video and audio without reading their contents.
       </p>
 
       <h2>Cookies and analytics</h2>
